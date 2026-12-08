@@ -333,7 +333,7 @@ class Service:
     def services(self):
         path = self.hestia / 'conf/hestia.conf'
         fields = dict(CONF_LINE.findall(path.read_text(encoding='utf-8'))) if path.is_file() else {}
-        return {name: bool(fields.get(key)) for name, key in (
+        return {name: fields.get(key) not in (None, '', 'no') for name, key in (
             ('web', 'WEB_SYSTEM'), ('proxy', 'PROXY_SYSTEM'), ('dns', 'DNS_SYSTEM'), ('mail', 'MAIL_SYSTEM'),
             ('db', 'DB_SYSTEM'), ('cron', 'CRON_SYSTEM'), ('backup', 'BACKUP_SYSTEM'))}
 
@@ -848,6 +848,7 @@ class Service:
             self.db.execute('ROLLBACK')
             raise
         try:
+            self._prepare_native_domain_deletion(username)
             self.runner('v-delete-user', username)
             self._finish_deletion(username, actor, payload['identity'])
         except Exception as exc:
@@ -1234,6 +1235,52 @@ class Service:
         if domain is not None and domain not in data:
             raise Refused('Resource does not belong to this customer.')
         return data
+
+    def _delete_domain_without_native_regex_collision(self, username, kind, domain,
+                                                      current=None, restart=None):
+        current = self._resource(username, kind) if current is None else current
+        if domain not in current or any(not isinstance(name, str) or not DOMAIN.fullmatch(name)
+                                        for name in current):
+            raise Refused('Hestia domain list needs administrator review.')
+        # Hestia 1.10.10 deletes from *domain.conf with sed /DOMAIN='$domain'/.
+        # An unescaped dot in one domain can also remove another domain's row.
+        pattern = re.compile(domain)
+        if any(other != domain and pattern.fullmatch(other) for other in current):
+            raise Refused('Hestia would also remove another domain. Delete that domain first.')
+        command = {'web': 'v-delete-web-domain', 'dns': 'v-delete-dns-domain',
+                   'mail': 'v-delete-mail-domain'}[kind]
+        args = (username, domain, restart) if restart is not None and kind != 'mail' else (username, domain)
+        self.runner(command, *args)
+
+    def _prepare_native_domain_deletion(self, username):
+        enabled = self.services()
+        for kind in ('web', 'dns', 'mail'):
+            if not enabled[kind]:
+                continue
+            current = self._resource(username, kind)
+            if any(not isinstance(name, str) or not DOMAIN.fullmatch(name) for name in current):
+                raise Refused('Hestia domain list needs administrator review.')
+            while True:
+                patterns = {name: re.compile(name) for name in current}
+                unsafe = {domain for domain, pattern in patterns.items()
+                          if any(other != domain and pattern.fullmatch(other) for other in current)}
+                if not unsafe:
+                    break
+                # Delete a name that an unsafe native regex would remove, but
+                # whose own regex cannot remove another name. More literal
+                # names have fewer dots and come first.
+                candidates = [name for name in current if name not in unsafe and
+                              any(other != name and patterns[other].fullmatch(name)
+                                  for other in unsafe)]
+                if not candidates:
+                    raise Refused('Hestia domain deletion order needs administrator review.')
+                domain = min(candidates, key=lambda name: (name.count('.'), name))
+                self._delete_domain_without_native_regex_collision(
+                    username, kind, domain, current=current, restart='no')
+                updated = self._resource(username, kind)
+                if set(updated) != set(current) - {domain}:
+                    raise Refused('Hestia changed another domain during account deletion.')
+                current = updated
 
     def _database_options(self):
         config = self._json_cli('v-list-sys-config').get('config')
@@ -1877,6 +1924,13 @@ class Service:
             raise Refused('Backup contents are unavailable.')
         return self._parse_backup_components(detail)
 
+    @staticmethod
+    def _backup_selector(name):
+        # Hestia 1.10.10 passes selected names to egrep -x -f. Escape dots so
+        # a selected domain or directory cannot match a different object.
+        # A literal "no" is Hestia's skip sentinel, so express it as an ERE.
+        return 'n[o]' if name == 'no' else name.replace('.', r'\.')
+
     def _parse_backup_components(self, detail):
         fields = {'web': ('WEB', DOMAIN), 'dns': ('DNS', DOMAIN),
                   'mail': ('MAIL', DOMAIN), 'db': ('DB', DBNAME),
@@ -2307,10 +2361,14 @@ class Service:
                 item = self._web_domain(username, domain)
                 self._change_web_ip(actor, username, domain, item, request.get('ip'))
             elif operation in ('delete', 'suspend', 'unsuspend'):
-                self._resource(username, 'web', domain)
+                current = self._resource(username, 'web', domain)
                 self._confirm(request, domain) if operation == 'delete' else None
-                self.runner({'delete': 'v-delete-web-domain', 'suspend': 'v-suspend-web-domain',
-                             'unsuspend': 'v-unsuspend-web-domain'}[operation], username, domain)
+                if operation == 'delete':
+                    self._delete_domain_without_native_regex_collision(username, 'web', domain,
+                                                                       current=current)
+                else:
+                    self.runner({'suspend': 'v-suspend-web-domain',
+                                 'unsuspend': 'v-unsuspend-web-domain'}[operation], username, domain)
             elif operation in ('docroot-change', 'docroot-reset'):
                 self._web_domain(username, domain)
                 if operation == 'docroot-reset':
@@ -2542,10 +2600,14 @@ class Service:
                     raise Refused('Specify at least two distinct DNS name servers.')
                 self.runner('v-add-dns-domain', username, domain, ip, *nameservers)
             elif operation in ('delete', 'suspend', 'unsuspend'):
-                self._resource(username, 'dns', domain)
+                current = self._resource(username, 'dns', domain)
                 self._confirm(request, domain) if operation == 'delete' else None
-                self.runner({'delete': 'v-delete-dns-domain', 'suspend': 'v-suspend-dns-domain',
-                             'unsuspend': 'v-unsuspend-dns-domain'}[operation], username, domain)
+                if operation == 'delete':
+                    self._delete_domain_without_native_regex_collision(username, 'dns', domain,
+                                                                       current=current)
+                else:
+                    self.runner({'suspend': 'v-suspend-dns-domain',
+                                 'unsuspend': 'v-unsuspend-dns-domain'}[operation], username, domain)
             elif operation in ('ip', 'exp', 'ttl', 'soa', 'dnssec', 'template'):
                 self._dns_domain(username, domain)
                 if operation == 'ip':
@@ -2630,10 +2692,14 @@ class Service:
             if operation == 'add':
                 self.runner('v-add-mail-domain', username, domain)
             elif operation in ('delete', 'suspend', 'unsuspend'):
-                self._resource(username, 'mail', domain)
+                current = self._resource(username, 'mail', domain)
                 self._confirm(request, domain) if operation == 'delete' else None
-                self.runner({'delete': 'v-delete-mail-domain', 'suspend': 'v-suspend-mail-domain',
-                             'unsuspend': 'v-unsuspend-mail-domain'}[operation], username, domain)
+                if operation == 'delete':
+                    self._delete_domain_without_native_regex_collision(username, 'mail', domain,
+                                                                       current=current)
+                else:
+                    self.runner({'suspend': 'v-suspend-mail-domain',
+                                 'unsuspend': 'v-unsuspend-mail-domain'}[operation], username, domain)
             elif operation in ('antispam-enable', 'antispam-disable',
                                'antivirus-enable', 'antivirus-disable',
                                'dkim-enable', 'dkim-disable',
@@ -2931,21 +2997,21 @@ class Service:
                 self.runner('v-schedule-user-backup', username)
             elif operation == 'exclusions':
                 self._set_backup_exclusions(username, request)
-            elif operation in ('restore', 'restore-item', 'delete', 'fetch'):
+            elif operation in ('restore', 'restore-item', 'restore-selected', 'delete', 'fetch'):
                 backup, item = self._backup(username, request.get('backup'))
                 if operation == 'fetch':
                     if not any(value in item.get('TYPE', '').split(',')
                                for value in ('sftp', 'ftp', 'b2', 'rclone', 'google')):
                         raise Refused('This backup has no supported remote copy.')
                     self.runner('v-schedule-user-backup-download', username, backup)
-                elif operation in ('restore', 'restore-item'):
+                elif operation in ('restore', 'restore-item', 'restore-selected'):
                     if ('google' in item.get('TYPE', '').split(',') and
                             not self._backup_cached(username, backup)):
                         raise Refused('Fetch this backup before restoring it.')
                     if operation == 'restore':
                         self._confirm(request, backup)
                         self.runner('v-schedule-user-restore', username, backup)
-                    else:
+                    elif operation == 'restore-item':
                         component = self._field(request, 'component',
                                                 re.compile(r'^(?:web|dns|mail|db|cron|udir)$'))
                         object_name = request.get('object')
@@ -2955,7 +3021,29 @@ class Service:
                         selected = ['no'] * 6
                         selected[{'web': 0, 'dns': 1, 'mail': 2, 'db': 3,
                                   'cron': 4, 'udir': 5}[component]] = (
-                                      'yes' if component == 'cron' else object_name)
+                                      'yes' if component == 'cron' else
+                                      self._backup_selector(object_name))
+                        self.runner('v-schedule-user-restore', username, backup, *selected)
+                    else:
+                        choices = request.get('selected')
+                        if (not isinstance(choices, list) or not 1 <= len(choices) <= 100 or
+                                any(not isinstance(choice, str) or len(choice) > 260
+                                    for choice in choices) or len(set(choices)) != len(choices)):
+                            raise Refused('Select between 1 and 100 distinct backup components.')
+                        available = self._backup_components(username, backup)
+                        grouped = {kind: [] for kind in ('web', 'dns', 'mail', 'db', 'cron', 'udir')}
+                        for choice in choices:
+                            component, separator, object_name = choice.partition(':')
+                            if not separator or component not in grouped or object_name not in available[component]:
+                                raise Refused('Selected component is not in this customer backup.')
+                            grouped[component].append(object_name)
+                        self._confirm(request, backup)
+                        selected = [(','.join(self._backup_selector(name) for name in grouped[kind])
+                                     if grouped[kind] else 'no')
+                                    for kind in ('web', 'dns', 'mail', 'db')]
+                        selected += ['yes' if grouped['cron'] else 'no',
+                                     ','.join(self._backup_selector(name) for name in grouped['udir'])
+                                     if grouped['udir'] else 'no']
                         self.runner('v-schedule-user-restore', username, backup, *selected)
                 else:
                     self._confirm(request, backup)

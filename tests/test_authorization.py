@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import sys
 import tempfile
 import time
@@ -55,6 +56,16 @@ class AuthorizationTests(unittest.TestCase):
 
     def request(self, actor, action, **fields):
         return self.service.dispatch(dict(actor=actor, action=action, **fields))
+
+    def test_disabled_native_services_are_not_treated_as_enabled(self):
+        path = self.service.hestia / 'conf/hestia.conf'
+        path.parent.mkdir(parents=True)
+        path.write_text("WEB_SYSTEM='nginx'\nDNS_SYSTEM='no'\nMAIL_SYSTEM='exim4'\n")
+        enabled = self.service.services()
+        self.assertTrue(enabled['web'])
+        self.assertTrue(enabled['mail'])
+        self.assertFalse(enabled['dns'])
+        self.assertFalse(enabled['db'])
 
     def test_foreign_customer_cannot_be_read_or_mutated(self):
         inventory = self.request('resellerone', 'inventory')
@@ -1410,9 +1421,9 @@ class AuthorizationTests(unittest.TestCase):
             if args[0] == 'v-list-user-backups':
                 return json.dumps({backup: {'TYPE': 'local'}})
             if args[0] == 'v-list-user-backup':
-                return json.dumps({backup: {'WEB': 'site.example', 'DNS': 'site.example',
+                return json.dumps({backup: {'WEB': 'site.example.test,sitexexample.test', 'DNS': 'site.example.test',
                                            'MAIL': '', 'DB': 'clientone_db', 'CRON': '2',
-                                           'UDIR': 'documents,.bashrc'}})
+                                           'UDIR': 'documents,.bashrc,no'}})
             return ''
         self.service.runner = runner
         for customer, filename in (('clienttwo', backup), ('clientone', 'clienttwo.2026.tar'),
@@ -1428,12 +1439,12 @@ class AuthorizationTests(unittest.TestCase):
                      operation='restore', backup=backup, confirm=backup)
         detail = self.request('resellerone', 'resource-list', customer='clientone',
                               kind='backup-detail', backup=backup)
-        self.assertEqual(detail['components']['web'], ['site.example'])
+        self.assertEqual(detail['components']['web'], ['site.example.test', 'sitexexample.test'])
         self.assertEqual(detail['components']['cron'], ['jobs'])
-        self.assertEqual(detail['components']['udir'], ['documents', '.bashrc'])
-        for customer, component, object_name in (('clienttwo', 'web', 'site.example'),
+        self.assertEqual(detail['components']['udir'], ['documents', '.bashrc', 'no'])
+        for customer, component, object_name in (('clienttwo', 'web', 'site.example.test'),
                                                   ('clientone', 'web', 'foreign.example'),
-                                                  ('clientone', 'db', 'site.example'),
+                                                  ('clientone', 'db', 'site.example.test'),
                                                   ('clientone', 'cron', 'foreign')):
             with self.subTest(customer=customer, component=component), self.assertRaises(reseller.Refused):
                 self.request('resellerone', 'resource-change', customer=customer, kind='backup',
@@ -1442,21 +1453,77 @@ class AuthorizationTests(unittest.TestCase):
                              confirm=component + ':' + object_name)
         self.request('resellerone', 'resource-change', customer='clientone', kind='backup',
                      operation='restore-item', backup=backup, component='web',
-                     object='site.example', confirm='web:site.example')
+                     object='site.example.test', confirm='web:site.example.test')
         self.request('resellerone', 'resource-change', customer='clientone', kind='backup',
                      operation='restore-item', backup=backup, component='cron',
                      object='jobs', confirm='cron:jobs')
         self.request('resellerone', 'resource-change', customer='clientone', kind='backup',
+                     operation='restore-item', backup=backup, component='udir',
+                     object='no', confirm='udir:no')
+        for choices in ([], ['web:foreign.example'], ['web:site.example.test', 'web:site.example.test'],
+                        ['web:sitexexample.test', 'udir:../other']):
+            with self.subTest(choices=choices), self.assertRaises(reseller.Refused):
+                self.request('resellerone', 'resource-change', customer='clientone', kind='backup',
+                             operation='restore-selected', backup=backup, selected=choices,
+                             confirm=backup)
+        with self.assertRaises(reseller.Refused):
+            self.request('resellertwo', 'resource-change', customer='clientone', kind='backup',
+                         operation='restore-selected', backup=backup,
+                         selected=['web:site.example.test'], confirm=backup)
+        self.request('resellerone', 'resource-change', customer='clientone', kind='backup',
+                     operation='restore-selected', backup=backup,
+                     selected=['web:site.example.test', 'dns:site.example.test', 'cron:jobs',
+                               'udir:.bashrc', 'udir:no'], confirm=backup)
+        self.request('resellerone', 'resource-change', customer='clientone', kind='backup',
                      operation='delete', backup=backup, confirm=backup)
         self.assertIn(('v-schedule-user-restore', 'clientone', backup), self.commands)
         self.assertIn(('v-schedule-user-restore', 'clientone', backup,
-                       'site.example', 'no', 'no', 'no', 'no', 'no'), self.commands)
+                       r'site\.example\.test', 'no', 'no', 'no', 'no', 'no'), self.commands)
         self.assertIn(('v-schedule-user-restore', 'clientone', backup,
                        'no', 'no', 'no', 'no', 'yes', 'no'), self.commands)
+        self.assertIn(('v-schedule-user-restore', 'clientone', backup,
+                       'no', 'no', 'no', 'no', 'no', 'n[o]'), self.commands)
+        self.assertIn(('v-schedule-user-restore', 'clientone', backup,
+                       r'site\.example\.test', r'site\.example\.test', 'no', 'no', 'yes',
+                       r'\.bashrc,n[o]'), self.commands)
+        self.assertIsNone(re.fullmatch(self.service._backup_selector('site.example.test'),
+                                       'sitexexample.test'))
         self.assertIn(('v-delete-user-backup', 'clientone', backup), self.commands)
         with self.assertRaises(reseller.Refused):
             self.service.backup_download(dict(actor='resellerone', action='backup-download',
                                               customer='clienttwo', backup=backup))
+
+    def test_native_domain_delete_collision_is_refused_and_account_order_is_safe(self):
+        specific = 'axb.example.test'
+        ambiguous = 'a.b.example.test'
+        domains = {specific: {}, ambiguous: {}}
+
+        def listing(username, kind, domain=None):
+            self.assertEqual(username, 'clientone')
+            self.assertEqual(kind, 'web')
+            if domain is not None and domain not in domains:
+                raise reseller.Refused('missing domain')
+            return dict(domains)
+
+        def runner(*args):
+            self.commands.append(args)
+            if args[0] == 'v-delete-web-domain':
+                domains.pop(args[2])
+            return ''
+
+        with (mock.patch.object(self.service, '_resource', side_effect=listing),
+              mock.patch.object(self.service, 'runner', side_effect=runner),
+              mock.patch.object(self.service, 'services', return_value={
+                  'web': True, 'dns': False, 'mail': False})):
+            with self.assertRaises(reseller.Refused):
+                self.request('resellerone', 'resource-change', customer='clientone',
+                             kind='web', operation='delete', domain=ambiguous,
+                             confirm=ambiguous)
+            self.assertFalse(self.commands)
+            self.service._prepare_native_domain_deletion('clientone')
+        self.assertEqual(self.commands, [
+            ('v-delete-web-domain', 'clientone', specific, 'no')])
+        self.assertEqual(set(domains), {ambiguous})
 
     def test_remote_backup_fetch_and_restore_require_owned_entry(self):
         backup = 'clientone.2026-12-08_12-00-00.tar'

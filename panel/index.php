@@ -285,6 +285,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if (isset($_POST['api_permissions']) && is_array($_POST['api_permissions'])) {
         $request['api_permissions'] = array_values($_POST['api_permissions']);
     }
+    if ($action === 'resource-change' && ($request['kind'] ?? '') === 'backup' &&
+        ($request['operation'] ?? '') === 'restore-selected') {
+        $selected = $_POST['selected'] ?? null;
+        if (!is_array($selected) || count($selected) < 1 || count($selected) > 100 ||
+            count(array_filter($selected, 'is_string')) !== count($selected)) {
+            $failure = 'Select between 1 and 100 backup components.';
+        } else {
+            $request['selected'] = array_values($selected);
+        }
+    }
     if ($action === 'resource-change' && ($request['kind'] ?? '') === 'quick-app') {
         $options = $_POST['app_options'] ?? null;
         if (!is_array($options) || count($options) > 50 ||
@@ -354,6 +364,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             if ($action === 'resource-change' && ($request['kind'] ?? '') === 'backup-incremental' &&
                 in_array($request['operation'] ?? '', ['create', 'restore', 'restore-item', 'restore-file'], true)) {
                 $message = 'Restic task scheduled in Hestia\'s backup queue. Check the result after the queue runs.';
+            }
+            if ($action === 'resource-change' && ($request['kind'] ?? '') === 'backup' &&
+                in_array($request['operation'] ?? '', ['create', 'restore', 'restore-item', 'restore-selected', 'fetch'], true)) {
+                $message = 'Backup task scheduled in Hestia\'s queue. Check its result after the queue runs.';
             }
             if ($action === 'account-change' &&
                 in_array($request['operation'] ?? '', ['twofa-enable', 'twofa-show'], true) &&
