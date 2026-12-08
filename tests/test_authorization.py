@@ -1525,6 +1525,46 @@ class AuthorizationTests(unittest.TestCase):
             ('v-delete-web-domain', 'clientone', specific, 'no')])
         self.assertEqual(set(domains), {ambiguous})
 
+    def test_native_domain_delete_orders_three_colliding_names(self):
+        domains = {name: {} for name in ('a.b.c.example.test', 'axb.c.example.test',
+                                         'axbyc.example.test')}
+
+        def listing(username, kind, domain=None):
+            self.assertEqual((username, kind), ('clientone', 'web'))
+            return dict(domains)
+
+        def runner(*args):
+            self.commands.append(args)
+            domains.pop(args[2])
+            return ''
+
+        with (mock.patch.object(self.service, '_resource', side_effect=listing),
+              mock.patch.object(self.service, 'runner', side_effect=runner),
+              mock.patch.object(self.service, 'services', return_value={
+                  'web': True, 'dns': False, 'mail': False})):
+            self.service._prepare_native_domain_deletion('clientone')
+        self.assertEqual(self.commands, [
+            ('v-delete-web-domain', 'clientone', 'axbyc.example.test', 'no'),
+            ('v-delete-web-domain', 'clientone', 'axb.c.example.test', 'no')])
+        self.assertEqual(set(domains), {'a.b.c.example.test'})
+
+    def test_native_domain_delete_refuses_unexpected_extra_removal(self):
+        domains = {name: {} for name in ('a.b.example.test', 'axb.example.test')}
+
+        def runner(*args):
+            self.commands.append(args)
+            domains.clear()
+            return ''
+
+        with (mock.patch.object(self.service, '_resource', side_effect=lambda *args: dict(domains)),
+              mock.patch.object(self.service, 'runner', side_effect=runner),
+              mock.patch.object(self.service, 'services', return_value={
+                  'web': True, 'dns': False, 'mail': False})):
+            with self.assertRaisesRegex(reseller.Refused, 'changed another domain'):
+                self.service._prepare_native_domain_deletion('clientone')
+        self.assertEqual(self.commands, [
+            ('v-delete-web-domain', 'clientone', 'axb.example.test', 'no')])
+
     def test_remote_backup_fetch_and_restore_require_owned_entry(self):
         backup = 'clientone.2026-12-08_12-00-00.tar'
         def runner(*args):
