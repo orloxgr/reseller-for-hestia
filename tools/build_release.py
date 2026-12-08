@@ -3,22 +3,37 @@
 
 from __future__ import annotations
 
-import gzip
 import hashlib
 import io
 import json
 import os
 from pathlib import Path
 import re
+import struct
 import subprocess
 import tarfile
 import tempfile
+import zlib
 
 
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / 'dist'
 TOP_LEVEL = ('addon.json', 'LICENSE', 'README.md')
 DIRECTORIES = {'tools': ('.py', '.sh'), 'tests': ('.py',)}
+
+
+def stored_gzip(payload):
+    """Use fixed DEFLATE stored blocks, independent of the host zlib encoder."""
+    output = bytearray(b'\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\xff')
+    offsets = range(0, len(payload), 65535) if payload else (0,)
+    for offset in offsets:
+        block = payload[offset:offset + 65535]
+        output.append(1 if offset + len(block) == len(payload) else 0)
+        output.extend(struct.pack('<HH', len(block), len(block) ^ 0xffff))
+        output.extend(block)
+    output.extend(struct.pack('<II', zlib.crc32(payload) & 0xffffffff,
+                              len(payload) & 0xffffffff))
+    return bytes(output)
 
 
 def tracked_files():
@@ -116,8 +131,8 @@ def main():
     temporary = Path(temporary_name)
     try:
         with os.fdopen(fd, 'wb') as output:
-            with gzip.GzipFile(filename='', mode='wb', fileobj=output, mtime=0) as compressed:
-                with tarfile.open(fileobj=compressed, mode='w', format=tarfile.PAX_FORMAT) as archive:
+            with io.BytesIO() as tar_bytes:
+                with tarfile.open(fileobj=tar_bytes, mode='w', format=tarfile.PAX_FORMAT) as archive:
                     for relative in selected_names:
                         payload = subprocess.run(['git', 'cat-file', 'blob', tracked[relative]],
                                                  cwd=ROOT, capture_output=True, check=True).stdout
@@ -128,6 +143,7 @@ def main():
                         info.uid = info.gid = 0
                         info.uname = info.gname = ''
                         archive.addfile(info, io.BytesIO(payload))
+                output.write(stored_gzip(tar_bytes.getvalue()))
         os.replace(temporary, archive_path)
     finally:
         temporary.unlink(missing_ok=True)

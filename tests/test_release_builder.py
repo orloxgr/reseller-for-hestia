@@ -1,5 +1,6 @@
 """The public source archive must not pick up local untracked code."""
 
+import gzip
 import importlib.util
 from pathlib import Path
 import subprocess
@@ -16,6 +17,15 @@ spec.loader.exec_module(builder)
 
 
 class ReleaseBuilderTests(unittest.TestCase):
+    def test_stored_gzip_round_trip_at_block_boundaries(self):
+        for size in (0, 1, 65535, 65536, 131071):
+            with self.subTest(size=size):
+                payload = b'content' * (size // 7) + b'x' * (size % 7)
+                compressed = builder.stored_gzip(payload)
+                self.assertEqual(gzip.decompress(compressed), payload)
+                self.assertEqual(compressed[:10],
+                                 b'\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\xff')
+
     def test_untracked_source_file_is_refused(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
