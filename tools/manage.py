@@ -280,6 +280,8 @@ def _install_locked():
         (release / 'tools').mkdir()
         shutil.copy2(SOURCE / 'tools/manage.py', release / 'tools/manage.py')
         shutil.copy2(SOURCE / 'addon.json', release / 'addon.json')
+        for name in ('LICENSE', 'README.md'):
+            shutil.copy2(SOURCE / name, release / name)
         (release / MARKER).write_text(ID + '\n', encoding='utf-8')
         for root, dirs, files in os.walk(release):
             Path(root).chmod(0o755)
