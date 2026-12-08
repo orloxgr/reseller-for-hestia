@@ -368,11 +368,48 @@ def _install_locked():
         raise
 
 
+def cleanup_failed_fresh_install():
+    # Keep any unexpected state for review instead of deleting it.
+    if RELEASES.is_symlink() or STATE.is_symlink():
+        return False
+    if any(path.exists() or path.is_symlink()
+           for path in (ACTIVE, ROUTE, MENU, COMMAND, SUDOERS)):
+        return False
+    if RELEASES.exists() and (not owned_dir(RELEASES) or
+                              {entry.name for entry in RELEASES.iterdir()} != {MARKER}):
+        return False
+    if STATE.exists():
+        entries = {entry.name for entry in STATE.iterdir()}
+        if not owned_dir(STATE) or entries not in ({MARKER}, {MARKER, LOCK_NAME}):
+            return False
+        if LOCK_NAME in entries:
+            check_file(STATE / LOCK_NAME, '# Managed by ' + ID + '\n')
+    for path in (RELEASES, STATE):
+        if path.exists():
+            if path == STATE:
+                (path / LOCK_NAME).unlink(missing_ok=True)
+            (path / MARKER).unlink()
+            path.rmdir()
+    return True
+
+
 def install():
     check_targets()
-    mkdir_owned(STATE, 0o700)
-    with operation_lock():
-        _install_locked()
+    fresh = not any(path.exists() or path.is_symlink()
+                    for path in (ACTIVE, RELEASES, ROUTE, MENU, COMMAND, SUDOERS, STATE))
+    try:
+        mkdir_owned(STATE, 0o700)
+        with operation_lock():
+            _install_locked()
+    except Exception:
+        if fresh:
+            try:
+                if not cleanup_failed_fresh_install():
+                    print('Warning: incomplete addon installation needs review.', file=sys.stderr)
+            except Exception as exc:
+                print(f'Warning: incomplete addon installation needs review: {exc}',
+                      file=sys.stderr)
+        raise
 
 
 def remaining_accounts():

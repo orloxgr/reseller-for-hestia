@@ -3,6 +3,7 @@
 import importlib.util
 import os
 from pathlib import Path
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -139,6 +140,56 @@ class UninstallTests(unittest.TestCase):
             if name != 'upload.js':
                 self.assertFalse((self.paths['ROUTE'] / name).exists(), name)
         self.assertEqual([path for path in self.paths['RELEASES'].iterdir() if path.is_dir()], [old])
+
+    def prepare_fresh_install_failure(self):
+        hestia = self.paths['HESTIA']
+        for name in ('web/inc/main.php', 'web/templates/includes/js.php', 'bin/v-add-user'):
+            path = hestia / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text('fixture\n')
+        for name in ('MENU', 'COMMAND', 'SUDOERS'):
+            self.paths[name].unlink()
+        for name in ('ROUTE', 'RELEASES', 'STATE'):
+            shutil.rmtree(self.paths[name])
+
+    @unittest.skipUnless(os.name == 'posix' and os.geteuid() == 0,
+                         'Linux installer and symlink boundary required')
+    def test_failed_fresh_install_removes_addon_artifacts(self):
+        self.prepare_fresh_install_failure()
+
+        def fake_run(args, *unused, **kwargs):
+            if args[0] == '/usr/sbin/visudo':
+                raise subprocess.CalledProcessError(1, args)
+            return subprocess.CompletedProcess(args, 0, stdout='', stderr='')
+
+        with patch.object(manage.pwd, 'getpwnam',
+                          return_value=types.SimpleNamespace(pw_name='hestiaweb')):
+            with patch.object(manage.subprocess, 'run', side_effect=fake_run):
+                with self.assertRaises(subprocess.CalledProcessError):
+                    manage.install()
+        for name in ('ACTIVE', 'RELEASES', 'ROUTE', 'MENU', 'COMMAND', 'SUDOERS', 'STATE'):
+            self.assertFalse(self.paths[name].exists() or self.paths[name].is_symlink(), name)
+        self.assertTrue((self.native / 'user.conf').exists())
+
+    @unittest.skipUnless(os.name == 'posix' and os.geteuid() == 0,
+                         'Linux installer and symlink boundary required')
+    def test_failed_fresh_install_preserves_unexpected_state(self):
+        self.prepare_fresh_install_failure()
+        foreign = self.paths['STATE'] / 'foreign-data'
+
+        def fake_run(args, *unused, **kwargs):
+            if args[0] == '/usr/sbin/visudo':
+                foreign.write_text('leave this file alone\n')
+                raise subprocess.CalledProcessError(1, args)
+            return subprocess.CompletedProcess(args, 0, stdout='', stderr='')
+
+        with patch.object(manage.pwd, 'getpwnam',
+                          return_value=types.SimpleNamespace(pw_name='hestiaweb')):
+            with patch.object(manage.subprocess, 'run', side_effect=fake_run):
+                with self.assertRaises(subprocess.CalledProcessError):
+                    manage.install()
+        self.assertEqual(foreign.read_text(), 'leave this file alone\n')
+        self.assertTrue((self.native / 'user.conf').exists())
 
     @unittest.skipUnless(os.name == 'posix' and os.geteuid() == 0,
                          'Linux installer and symlink boundary required')
