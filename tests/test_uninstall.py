@@ -125,6 +125,9 @@ class UninstallTests(unittest.TestCase):
         cache = Path(importlib.util.cache_from_source(str(source)))
         py_compile.compile(str(source), cfile=str(cache), doraise=True)
         manage.check_release(release)
+        py_compile.compile(str(source), cfile=str(cache),
+                           dfile=str(self.paths['ACTIVE'] / 'src/reseller.py'), doraise=True)
+        manage.check_release(release)
         cache.write_bytes(cache.read_bytes() + b'foreign change')
         with self.assertRaisesRegex(RuntimeError, 'Refusing changed addon release'):
             manage.check_release(release)

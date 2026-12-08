@@ -68,12 +68,20 @@ def verified_bytecode_cache(cache):
                 raise RuntimeError(f'Refusing unexpected addon release entry: {item}')
             source, optimize = matching[0]
             actual = item.read_bytes()
-            for mode in py_compile.PycInvalidationMode:
-                py_compile.compile(str(source), cfile=str(expected), dfile=str(source),
-                                   doraise=True, optimize=optimize, invalidation_mode=mode)
-                if actual == expected.read_bytes():
+            # An import through ACTIVE records that symlink path in co_filename.
+            # Older releases can retain that bytecode after ACTIVE moves onward.
+            alias = ACTIVE / source.relative_to(cache.parent.parent)
+            valid = False
+            for filename in (str(source), str(alias)):
+                for mode in py_compile.PycInvalidationMode:
+                    py_compile.compile(str(source), cfile=str(expected), dfile=filename,
+                                       doraise=True, optimize=optimize, invalidation_mode=mode)
+                    if actual == expected.read_bytes():
+                        valid = True
+                        break
+                if valid:
                     break
-            else:
+            if not valid:
                 raise RuntimeError(f'Refusing changed addon release: {item}')
 
 
