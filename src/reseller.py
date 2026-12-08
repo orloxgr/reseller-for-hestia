@@ -2351,7 +2351,9 @@ class Service:
         if not self.services().get(kind):
             raise Refused('Customer service is unavailable.')
         page = request.get('page', 0)
-        if type(page) is not int or not 0 <= page <= 1000:
+        # Match the seven-digit page input accepted by the panel. A reseller
+        # with many customers must not hit a dead-end after page 1000.
+        if type(page) is not int or not 0 <= page <= 9_999_999:
             raise Refused('Invalid customer service page.')
         query = request.get('query', '')
         if not isinstance(query, str) or len(query) > 100 or any(ord(char) < 32 for char in query):

@@ -160,6 +160,18 @@ class AuthorizationTests(unittest.TestCase):
                 self.request('resellerone', 'resource-list-all', kind='web', query='bad\nsearch')
             self.assertEqual(calls, [('clientone', 'web'), ('clientthree', 'web')] * 4)
 
+    def test_aggregate_resources_can_reach_items_after_page_1000(self):
+        items = {f'site-{index:05d}.test': {'IP': '192.0.2.1'}
+                 for index in range(50_052)}
+        with mock.patch.object(self.service, 'services', return_value={'web': True}), \
+             mock.patch.object(self.service, '_resource', return_value={}), \
+             mock.patch.object(self.service, '_public_resource', return_value=items):
+            result = self.request('resellerone', 'resource-list-all', kind='web', page=1001)
+        self.assertEqual(result['total'], 50_052)
+        self.assertEqual([row['name'] for row in result['rows']],
+                         ['site-50050.test', 'site-50051.test'])
+        self.assertTrue(all(row['customer'] == 'clientone' for row in result['rows']))
+
     def test_aggregate_resources_supports_each_owned_service(self):
         calls = []
 
