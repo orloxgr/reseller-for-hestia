@@ -55,6 +55,7 @@ When an administrator configures Hestia's Restic repository and enables incremen
 The panel shows whether Hestia still has a snapshot or restore task for that customer in its backup queue. Scheduling does not mean the task has finished: verify the snapshot or restored content after it leaves the queue. A temporary repository outage and successful native retry were tested in the lab.
 A hard-killed native Restic backup remained queued and completed after an administrator unlocked that customer's repository and retried the Hestia queue. The addon leaves native Restic locks and queue entries under Hestia's control.
 A hard-killed file restore also remained queued; Hestia removed its temporary staging, and a native retry restored the exact file content without leaving a partial file in the customer home.
+The panel also passed snapshot creation, browsing, selected file and WEB restores, deletion and foreign-reseller denial with a Restic repository on a separate SFTP server in the lab.
 
 Backups use Hestia's configured backup system. Remote archives can be fetched for download, and supported remote backups can be restored through Hestia's native queue.
 On hosts where AppArmor confines the native FTP client, ensure it can read Hestia's backup directory and verify that an FTP archive reaches the remote host. Hestia can list a remote backup even when its FTP upload fails.
