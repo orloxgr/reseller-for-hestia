@@ -1725,6 +1725,22 @@ class Service:
         return dict(antispam=antispam, antivirus=bool(config.get('ANTIVIRUS_SYSTEM')),
                     reject=antispam, dkim=True)
 
+    def _mail_relay_parameters(self, request):
+        host = self._field(request, 'relay_host', SMTP_HOST, 'SMTP relay host')
+        port = self._field(request, 'relay_port', re.compile(r'^[0-9]{1,5}$'),
+                           'SMTP relay port')
+        if not 1 <= int(port) <= 65535:
+            raise Refused('SMTP relay port is out of range.')
+        relay_user = request.get('relay_user', '')
+        if (not isinstance(relay_user, str) or len(relay_user) > 254
+                or (relay_user and not SMTP_USER.fullmatch(relay_user))):
+            raise Refused('Invalid SMTP relay username.')
+        relay_password = request.get('relay_password', '')
+        if (not isinstance(relay_password, str) or any(
+                char in relay_password for char in "'\"|")):
+            raise Refused('Invalid SMTP relay password.')
+        return host, port, relay_user, relay_password
+
     def _mail_dns_records(self, username, domain, mail):
         ips = self._json_cli('v-list-user-ips', username)
         address = None
@@ -2478,6 +2494,11 @@ class Service:
                             templates=(self._options_cli('v-list-dns-templates',
                                                          r'[A-Za-z0-9_-]{1,64}')
                                        if templates_editable else []))
+            if kind == 'mail':
+                return dict(customer=username, kind=kind,
+                            items=self._public_resource(kind, self._resource(username, kind)),
+                            protection_available=self._mail_protection_available(),
+                            webmail_options=self._webmail_options())
             if kind == 'web':
                 available = self._web_ips(username)
                 services = self.services()
@@ -2963,7 +2984,55 @@ class Service:
                 raise Refused('Unsupported DNS record operation.')
         elif kind == 'mail':
             if operation == 'add':
-                self.runner('v-add-mail-domain', username, domain)
+                creation_fields = ('antispam', 'antivirus', 'dkim', 'reject',
+                                   'selector', 'webmail', 'relay_enabled')
+                if not any(field in request for field in creation_fields):
+                    self.runner('v-add-mail-domain', username, domain)
+                else:
+                    available = self._mail_protection_available()
+                    selected = {}
+                    for feature in ('antispam', 'antivirus', 'dkim', 'reject'):
+                        default = 'yes' if available[feature] else 'no'
+                        selected[feature] = identifier(request.get(feature, default),
+                                                       re.compile(r'^(?:yes|no)$'), feature)
+                        if selected[feature] == 'yes' and not available[feature]:
+                            raise Refused('Requested mail protection is not enabled on this Hestia server.')
+                    if selected['reject'] == 'yes' and selected['antispam'] != 'yes':
+                        raise Refused('Spam rejection requires the spam filter.')
+                    selector = (self._dkim_selector(request.get('selector', 'mail'))
+                                if selected['dkim'] == 'yes' else 'mail')
+                    local_dns = (self._check_dkim_record_available(username, domain, selector)
+                                 if selected['dkim'] == 'yes' else False)
+                    webmail = request.get('webmail')
+                    if webmail is not None and (not isinstance(webmail, str) or
+                            (webmail and webmail not in self._webmail_options())):
+                        raise Refused('Webmail client is not available on this Hestia server.')
+                    relay_enabled = identifier(request.get('relay_enabled', 'no'),
+                                               re.compile(r'^(?:yes|no)$'), 'SMTP relay selection')
+                    relay = self._mail_relay_parameters(request) if relay_enabled == 'yes' else None
+                    self.runner('v-add-mail-domain', username, domain,
+                                selected['antispam'], selected['antivirus'], selected['dkim'],
+                                '2048', '', selected['reject'], selector)
+                    try:
+                        if selected['dkim'] == 'yes' and not self._dkim_selector_applied(
+                                username, domain, selector, local_dns):
+                            raise Refused('Hestia did not complete DKIM setup.')
+                        if webmail is not None and self._webmail_options():
+                            if webmail:
+                                self.runner('v-add-mail-domain-webmail', username, domain, webmail)
+                            else:
+                                self.runner('v-delete-mail-domain-webmail', username, domain)
+                        if relay:
+                            host, port, relay_user, relay_password = relay
+                            secret = self._secret(relay_password, minimum=0)
+                            try:
+                                self.runner('v-add-mail-domain-smtp-relay', username, domain,
+                                            host, relay_user, secret, port)
+                            finally:
+                                Path(secret).unlink(missing_ok=True)
+                    except Refused as exc:
+                        raise Refused('MAIL domain was created, but an optional setting failed. '
+                                      'Review the domain before retrying.') from exc
             elif operation in ('delete', 'suspend', 'unsuspend'):
                 current = self._resource(username, 'mail', domain)
                 self._confirm(request, domain) if operation == 'delete' else None
@@ -3064,19 +3133,7 @@ class Service:
                     self._confirm(request, domain)
                     self.runner('v-delete-mail-domain-smtp-relay', username, domain)
                 else:
-                    host = self._field(request, 'relay_host', SMTP_HOST, 'SMTP relay host')
-                    port = self._field(request, 'relay_port', re.compile(r'^[0-9]{1,5}$'),
-                                       'SMTP relay port')
-                    if not 1 <= int(port) <= 65535:
-                        raise Refused('SMTP relay port is out of range.')
-                    relay_user = request.get('relay_user', '')
-                    if (not isinstance(relay_user, str) or len(relay_user) > 254
-                            or (relay_user and not SMTP_USER.fullmatch(relay_user))):
-                        raise Refused('Invalid SMTP relay username.')
-                    relay_password = request.get('relay_password', '')
-                    if (not isinstance(relay_password, str) or any(
-                            char in relay_password for char in "'\"|")):
-                        raise Refused('Invalid SMTP relay password.')
+                    host, port, relay_user, relay_password = self._mail_relay_parameters(request)
                     secret = self._secret(relay_password, minimum=0)
                     try:
                         self.runner('v-add-mail-domain-smtp-relay', username, domain,

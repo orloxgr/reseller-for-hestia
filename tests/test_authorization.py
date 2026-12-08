@@ -1463,6 +1463,54 @@ class AuthorizationTests(unittest.TestCase):
         with self.assertRaisesRegex(reseller.Refused, 'zone was created'):
             self.request('resellerone', 'resource-change', **(base | {'ttl': '600'}))
 
+    def test_mail_creation_options_are_validated_before_native_add(self):
+        fail_webmail = {'value': False}
+        secret_paths = []
+        def runner(*args):
+            self.commands.append(args)
+            if args[0] == 'v-list-sys-config':
+                return json.dumps({'config': {
+                    'ANTISPAM_SYSTEM': 'spamd', 'ANTIVIRUS_SYSTEM': 'clamav',
+                    'DNS_SYSTEM': 'bind9', 'WEB_SYSTEM': 'nginx', 'IMAP_SYSTEM': 'dovecot',
+                    'WEBMAIL_ALIAS': 'webmail', 'WEBMAIL_SYSTEM': 'roundcube'}})
+            if args[0] in ('v-list-mail-domains', 'v-list-dns-domains'):
+                return '{}'
+            if args[0] == 'v-add-mail-domain-webmail' and fail_webmail['value']:
+                raise reseller.Refused('native failure')
+            if args[0] == 'v-add-mail-domain-smtp-relay':
+                secret_paths.append(Path(args[5]))
+                self.assertEqual(secret_paths[-1].read_text(), 'relay-secret\n')
+                self.assertNotIn('relay-secret', args)
+            return ''
+        self.service.runner = runner
+        listing = self.request('resellerone', 'resource-list', customer='clientone', kind='mail')
+        self.assertTrue(listing['protection_available']['antivirus'])
+        self.assertEqual(listing['webmail_options'], ['roundcube'])
+        base = dict(customer='clientone', kind='mail', operation='add', domain='site.example')
+        fields = dict(antispam='no', antivirus='yes', dkim='yes', reject='no',
+                      selector='custom', webmail='roundcube', relay_enabled='yes',
+                      relay_host='smtp.example.test', relay_port='587',
+                      relay_user='sender@example.test', relay_password='relay-secret')
+        for invalid in ({'reject': 'yes'}, {'selector': 'bad;selector'},
+                        {'webmail': 'missing'}, {'relay_host': 'bad host'},
+                        {'relay_port': '65536'}, {'antivirus': 'maybe'}):
+            with self.subTest(invalid=invalid), self.assertRaises(reseller.Refused):
+                self.request('resellerone', 'resource-change', **(base | fields | invalid))
+        with self.assertRaises(reseller.Refused):
+            self.request('resellertwo', 'resource-change', **(base | fields))
+        self.assertFalse(any(args[0] == 'v-add-mail-domain' for args in self.commands))
+        with mock.patch.object(self.service, '_dkim_selector_applied', return_value=True):
+            self.request('resellerone', 'resource-change', **(base | fields))
+        self.assertIn(('v-add-mail-domain', 'clientone', 'site.example', 'no', 'yes',
+                       'yes', '2048', '', 'no', 'custom'), self.commands)
+        self.assertIn(('v-add-mail-domain-webmail', 'clientone', 'site.example', 'roundcube'),
+                      self.commands)
+        self.assertTrue(secret_paths and not secret_paths[0].exists())
+        fail_webmail['value'] = True
+        with mock.patch.object(self.service, '_dkim_selector_applied', return_value=True):
+            with self.assertRaisesRegex(reseller.Refused, 'MAIL domain was created'):
+                self.request('resellerone', 'resource-change', **(base | fields))
+
     def test_mail_autoreply_requires_owned_account_and_safe_message(self):
         account_state = {'AUTOREPLY': 'no'}
 
