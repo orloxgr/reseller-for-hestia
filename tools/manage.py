@@ -9,6 +9,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import py_compile
 import pwd
 import re
 import secrets
@@ -50,13 +51,44 @@ def owned_dir(path):
             in (ID + '\n', RELEASE_MARKER_TEXT))
 
 
-def release_inventory(release):
+def verified_bytecode_cache(cache):
+    if cache.is_symlink() or not cache.is_dir():
+        raise RuntimeError(f'Refusing unexpected addon release entry: {cache}')
+    sources = [path for path in cache.parent.glob('*.py')
+               if path.is_file() and not path.is_symlink()]
+    with tempfile.TemporaryDirectory(prefix='reseller-bytecode-') as temporary:
+        expected = Path(temporary) / 'expected.pyc'
+        for item in cache.iterdir():
+            if item.is_symlink() or not item.is_file() or item.stat().st_nlink != 1:
+                raise RuntimeError(f'Refusing unexpected addon release entry: {item}')
+            matching = [(source, optimize) for source in sources for optimize in (0, 1, 2)
+                        if Path(importlib.util.cache_from_source(
+                            str(source), optimization='' if optimize == 0 else str(optimize))).name == item.name]
+            if len(matching) != 1:
+                raise RuntimeError(f'Refusing unexpected addon release entry: {item}')
+            source, optimize = matching[0]
+            actual = item.read_bytes()
+            for mode in py_compile.PycInvalidationMode:
+                py_compile.compile(str(source), cfile=str(expected), dfile=str(source),
+                                   doraise=True, optimize=optimize, invalidation_mode=mode)
+                if actual == expected.read_bytes():
+                    break
+            else:
+                raise RuntimeError(f'Refusing changed addon release: {item}')
+
+
+def release_inventory(release, *, accept_bytecode=False):
     directories = []
     files = {}
     for root, dirs, names in os.walk(release, followlinks=False):
         parent = Path(root)
-        for name in dirs:
+        for name in list(dirs):
             path = parent / name
+            if (accept_bytecode and name == '__pycache__' and
+                    parent.parent == release and parent.name in ('src', 'tools')):
+                verified_bytecode_cache(path)
+                dirs.remove(name)
+                continue
             if path.is_symlink() or not path.is_dir():
                 raise RuntimeError(f'Refusing unexpected addon release entry: {path}')
             directories.append(path.relative_to(release).as_posix())
@@ -81,7 +113,7 @@ def check_release(release):
         expected = json.loads(manifest.read_text(encoding='utf-8'))
     except (ValueError, UnicodeError) as exc:
         raise RuntimeError(f'Refusing invalid addon release manifest: {release}') from exc
-    if expected != release_inventory(release):
+    if expected != release_inventory(release, accept_bytecode=True):
         raise RuntimeError(f'Refusing changed addon release: {release}')
 
 

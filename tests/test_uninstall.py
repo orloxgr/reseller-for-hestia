@@ -4,6 +4,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import py_compile
 import shutil
 import sqlite3
 import subprocess
@@ -112,6 +113,25 @@ class UninstallTests(unittest.TestCase):
             manage.uninstall()
         self.assertTrue((foreign / 'keep.txt').is_file())
         self.assertTrue((self.native / 'user.conf').is_file())
+
+    def test_release_accepts_only_bytecode_compiled_from_unchanged_source(self):
+        release = self.paths['RELEASES'] / 'release-current'
+        source = release / 'src/reseller.py'
+        source.parent.mkdir(parents=True)
+        source.write_text('VALUE = 1\n')
+        (release / manage.MARKER).write_text(manage.RELEASE_MARKER_TEXT)
+        (release / manage.RELEASE_MANIFEST).write_text(
+            json.dumps(manage.release_inventory(release)) + '\n')
+        cache = Path(importlib.util.cache_from_source(str(source)))
+        py_compile.compile(str(source), cfile=str(cache), doraise=True)
+        manage.check_release(release)
+        cache.write_bytes(cache.read_bytes() + b'foreign change')
+        with self.assertRaisesRegex(RuntimeError, 'Refusing changed addon release'):
+            manage.check_release(release)
+        cache.unlink()
+        (cache.parent / 'foreign.pyc').write_bytes(b'foreign data')
+        with self.assertRaisesRegex(RuntimeError, 'Refusing unexpected addon release entry'):
+            manage.check_release(release)
 
     def test_static_assets_are_owned_and_removed(self):
         for name in manage.ASSETS:
