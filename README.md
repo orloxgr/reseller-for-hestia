@@ -23,7 +23,7 @@ The addon checks customer ownership and package policy on each privileged reques
 Requires a local HestiaCP installation, Python 3, Git and root access. Tested with HestiaCP 1.10.9 and 1.10.10. On a test server:
 
 ```sh
-bash -o pipefail -c 'curl -fsSL https://raw.githubusercontent.com/orloxgr/reseller-for-hestia/v0.1.3/tools/bootstrap.sh | sudo sh -s -- install v0.1.3'
+bash -o pipefail -c 'curl -fsSL https://raw.githubusercontent.com/orloxgr/reseller-for-hestia/v0.1.4/tools/bootstrap.sh | sudo sh -s -- install v0.1.4'
 ```
 
 The installer checks out the specified release tag in a temporary directory, installs the addon, and removes that checkout. Review the script at the same URL before running it as root. Omitting the tag uses the latest development `main` branch. Upgrade and uninstall refuse changed addon-managed files; releases carry an inventory of their code files so unrelated content is not overwritten or removed.
@@ -35,7 +35,7 @@ Sign in to Hestia as an administrator, open **Reseller**, create a reseller and 
 ## Upgrade
 
 ```sh
-bash -o pipefail -c 'curl -fsSL https://raw.githubusercontent.com/orloxgr/reseller-for-hestia/v0.1.3/tools/bootstrap.sh | sudo sh -s -- upgrade v0.1.3'
+bash -o pipefail -c 'curl -fsSL https://raw.githubusercontent.com/orloxgr/reseller-for-hestia/v0.1.4/tools/bootstrap.sh | sudo sh -s -- upgrade v0.1.4'
 ```
 
 ## Uninstall

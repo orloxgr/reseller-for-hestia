@@ -2,7 +2,7 @@
   "id": "reseller-for-hestia",
   "slug": "reseller",
   "title": "Reseller",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "command": "v-reseller-hestia",
   "license": "GPL-3.0-or-later"
 }
