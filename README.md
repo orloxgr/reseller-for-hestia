@@ -8,6 +8,7 @@ An independent reseller addon for [HestiaCP](https://hestiacp.com/). An administ
 
 - Manage customer accounts and approved hosting packages without giving resellers Hestia administrator access.
 - Manage customer WEB, DNS, MAIL, databases, cron jobs, backups, files and account settings. Customers can still sign in to their own Hestia accounts.
+- Optionally email new MAIL, FTP or database credentials to a recipient after a successful operation. The password is sent in plain text, as in Hestia's native forms.
 - Use Hestia's available Quick Install apps, database tools, backup providers and optional Restic snapshots where configured by the administrator.
 - Upload and download files, browse and edit text files, search, preview images and run ZIP jobs. A Web Terminal is available when Hestia enables it and the customer has an allowed shell.
 - Restore a full backup or selected components through Hestia's native backup queue. The panel reports when a task is scheduled; completion must be checked after the queue runs.

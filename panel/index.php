@@ -18,6 +18,7 @@ $panel = new class implements ArrayAccess {
     public function offsetUnset(mixed $offset): void { throw new LogicException('Read only'); }
 };
 require $root . '/web/inc/main.php';
+require __DIR__ . '/credential_email.php';
 header('Cache-Control: no-store, private');
 header('X-Robots-Tag: noindex, nofollow');
 header('Referrer-Policy: same-origin');
@@ -307,6 +308,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if (isset($_POST['max_users']) && is_string($_POST['max_users']) && ctype_digit($_POST['max_users'])) {
         $request['max_users'] = (int) $_POST['max_users'];
     }
+    $credentialEmail = null;
+    try {
+        $credentialEmail = reseller_credential_email($request, $_POST['credential_email'] ?? null);
+    } catch (InvalidArgumentException $exception) {
+        $failure = $exception->getMessage();
+    }
     if ($action === 'fs-upload' || $action === 'fs-upload-chunk') {
         $upload = $_FILES['upload'] ?? null;
         if (!is_array($upload) || ($upload['error'] ?? null) !== UPLOAD_ERR_OK ||
@@ -361,6 +368,24 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $message = isset($result['job_id'])
                 ? ($action === 'database-export-start' ? 'Database export started. Its status appears below.' : 'ZIP job started. Its status appears below.')
                 : 'Operation completed.';
+            if ($credentialEmail !== null) {
+                if (($result['customer'] ?? null) !== ($request['customer'] ?? null) ||
+                    ($result['kind'] ?? null) !== ($request['kind'] ?? null)) {
+                    http_response_code(502);
+                    exit('Invalid credential email operation response.');
+                }
+                $hostname = get_hostname();
+                $from = (string) ($_SESSION['FROM_EMAIL'] ?? '');
+                if (!filter_var($from, FILTER_VALIDATE_EMAIL)) $from = 'noreply@' . $hostname;
+                $fromName = (string) ($_SESSION['FROM_NAME'] ?? $_SESSION['APP_NAME'] ?? 'Hestia');
+                try {
+                    send_email($credentialEmail['to'], $credentialEmail['subject'],
+                               $credentialEmail['body'], $from, $fromName);
+                    $message = 'Operation completed. Credential email requested; check the recipient inbox.';
+                } catch (Throwable $exception) {
+                    $message = 'Operation completed, but the credential email could not be submitted.';
+                }
+            }
             if ($action === 'resource-change' && ($request['kind'] ?? '') === 'backup-incremental' &&
                 in_array($request['operation'] ?? '', ['create', 'restore', 'restore-item', 'restore-file'], true)) {
                 $message = 'Restic task scheduled in Hestia\'s backup queue. Check the result after the queue runs.';
