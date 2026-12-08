@@ -401,7 +401,6 @@ def _install_locked():
         raise RuntimeError('Unexpected Hestia directory symlink.')
     if pwd.getpwnam('hestiaweb').pw_name != 'hestiaweb':
         raise RuntimeError('Hestia web service account not found.')
-    check_source()
     check_targets()
     if MENU.parent.is_symlink() or not MENU.parent.is_dir():
         raise RuntimeError('Hestia custom script directory is unavailable.')
@@ -540,6 +539,7 @@ def cleanup_failed_fresh_install():
 
 
 def install():
+    check_source()
     check_targets()
     fresh = not any(path.exists() or path.is_symlink()
                     for path in (ACTIVE, RELEASES, ROUTE, MENU, COMMAND, SUDOERS, STATE))

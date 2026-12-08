@@ -441,6 +441,12 @@ class SourceSafetyTests(unittest.TestCase):
                 linked.symlink_to(outside)
                 with self.assertRaisesRegex(RuntimeError, 'Linked or invalid addon source'):
                     manage.check_source()
+                with patch.object(manage, 'check_targets') as targets, \
+                     patch.object(manage, 'mkdir_owned') as mkdir:
+                    with self.assertRaisesRegex(RuntimeError, 'Linked or invalid addon source'):
+                        manage.install()
+                    targets.assert_not_called()
+                    mkdir.assert_not_called()
                 linked.unlink()
                 (source / 'panel/index.php').unlink()
                 (source / 'panel').rmdir()
