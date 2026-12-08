@@ -1028,7 +1028,15 @@ class Service:
 
     def _customer_feed(self, username, kind):
         command, fields = CUSTOMER_FEEDS[kind]
-        data = self._json_cli(command, username)
+        raw = self.runner(command, username, 'json')
+        try:
+            data = json.loads(raw)
+        except (TypeError, ValueError) as exc:
+            if kind not in ('history', 'logins'):
+                raise Refused('Could not read Hestia resource data.') from exc
+            data = self._customer_log_fallback(username, kind)
+        if not isinstance(data, dict):
+            raise Refused('Unexpected Hestia resource response.')
         if len(data) > 10000:
             raise Refused('Customer activity response is too large.')
         rows = {}
@@ -1043,6 +1051,49 @@ class Service:
                     raise Refused('Invalid customer activity response.')
                 row[field] = value
             rows[key] = row
+        return rows
+
+    def _customer_log_fallback(self, username, kind):
+        # Hestia 1.10.x builds these JSON responses by interpolating log text.
+        # A backslash in a command or browser name can invalidate the JSON.
+        filename, expected, limit = (
+            ('history.log', ('ID', 'DATE', 'TIME', 'LEVEL', 'CATEGORY', 'MESSAGE'), 300)
+            if kind == 'history' else
+            ('auth.log', ('DATE', 'TIME', 'IP', 'ACTION', 'STATUS',
+                          'USER_AGENT', 'SESSION', 'ACTIVE'), 10))
+        path = self.hestia / 'data/users' / username / filename
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+            with os.fdopen(fd, 'rb') as stream:
+                info = os.fstat(stream.fileno())
+                if (not stat.S_ISREG(info.st_mode) or
+                        info.st_uid != os.geteuid() or info.st_nlink != 1):
+                    raise Refused('Customer activity log is unavailable.')
+                start = max(0, info.st_size - 32 * 1024 * 1024)
+                stream.seek(start)
+                content = stream.read(32 * 1024 * 1024 + 1)
+                if len(content) > 32 * 1024 * 1024:
+                    raise Refused('Customer activity log is too large.')
+        except OSError as exc:
+            raise Refused('Customer activity log is unavailable.') from exc
+        if start:
+            newline = content.find(b'\n')
+            if newline < 0:
+                raise Refused('Customer activity log is too large.')
+            content = content[newline + 1:]
+        lines = content.decode('utf-8', errors='replace').splitlines()[-limit:]
+        if start and len(lines) < limit:
+            raise Refused('Customer activity log is too large.')
+        rows = {}
+        for number, line in enumerate(lines, 1):
+            if not re.fullmatch(r"[A-Z_]+='[^']*'(?: [A-Z_]+='[^']*')*", line):
+                raise Refused('Invalid customer activity response.')
+            pairs = re.findall(r"([A-Z_]+)='([^']*)'", line)
+            if tuple(key for key, _ in pairs) != expected:
+                raise Refused('Invalid customer activity response.')
+            values = dict(pairs)
+            key = values.pop('ID') if kind == 'history' else str(number)
+            rows[key] = values
         return rows
 
     def _options_cli(self, command, pattern=r'[a-z0-9-]{1,32}'):

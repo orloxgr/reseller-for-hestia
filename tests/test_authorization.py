@@ -2008,6 +2008,44 @@ class AuthorizationTests(unittest.TestCase):
             'resellerone', 'resource-list', customer='clientone',
             kind='logins')['rows'].values())))
 
+    def test_malformed_native_log_json_uses_owned_logs_without_session_data(self):
+        account = self.service.hestia / 'data/users/clientone'
+        account.mkdir(parents=True)
+        (account / 'auth.log').write_text(
+            "DATE='2026-12-08' TIME='12:00:00' IP='192.0.2.1' ACTION='login' "
+            "STATUS='success' USER_AGENT='Browser\\Name' SESSION='private-session' "
+            "ACTIVE='yes'\n", encoding='utf-8')
+        (account / 'history.log').write_text(
+            "ID='7' DATE='2026-12-08' TIME='12:01:00' LEVEL='OK' "
+            "CATEGORY='web' MESSAGE='Changed \\path'\n", encoding='utf-8')
+        def malformed(*args):
+            self.commands.append(args)
+            return '{bad json'
+        self.service.runner = malformed
+        logins = self.request('resellerone', 'resource-list', customer='clientone', kind='logins')
+        history = self.request('resellerone', 'resource-list', customer='clientone', kind='history')
+        self.assertEqual(logins['rows']['1']['USER_AGENT'], 'Browser\\Name')
+        self.assertNotIn('SESSION', logins['rows']['1'])
+        self.assertEqual(history['rows']['7']['MESSAGE'], 'Changed \\path')
+        with self.assertRaises(reseller.Refused):
+            self.request('resellertwo', 'resource-list', customer='clientone', kind='logins')
+        self.assertEqual(len(self.commands), 2)
+
+    def test_malformed_native_log_fallback_rejects_linked_or_invalid_data(self):
+        account = self.service.hestia / 'data/users/clientone'
+        account.mkdir(parents=True)
+        log = account / 'auth.log'
+        foreign = Path(self.temporary.name) / 'foreign.log'
+        foreign.write_text("DATE='2026-12-08'\n", encoding='utf-8')
+        log.symlink_to(foreign)
+        self.service.runner = lambda *args: '{bad json'
+        with self.assertRaises(reseller.Refused):
+            self.request('resellerone', 'resource-list', customer='clientone', kind='logins')
+        log.unlink()
+        log.write_text("DATE='2026-12-08' SESSION='secret'\n", encoding='utf-8')
+        with self.assertRaises(reseller.Refused):
+            self.request('resellerone', 'resource-list', customer='clientone', kind='logins')
+
     def test_customer_feed_pages_keep_old_notifications_actionable(self):
         notices = {str(number): {'TOPIC': 'Notice ' + str(number), 'ACK': 'no'}
                    for number in range(1, 402)}
