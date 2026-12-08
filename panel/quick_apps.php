@@ -30,11 +30,11 @@ $base = '?customer=' . rawurlencode($selectedCustomer) . '&amp;domain=' . rawurl
     $label = (string) ($field['label'] ?? $key);
 ?>
 <?php if ($type === 'boolean'): ?>
-<input type="hidden" name="<?= $escape($name) ?>" value="false"><label><input type="checkbox" name="<?= $escape($name) ?>" value="true" <?= $default ? 'checked' : '' ?>><?= $escape($label) ?></label>
+<input type="hidden" name="<?= $escape($name) ?>" value="false"><label class="form-label"><input type="checkbox" name="<?= $escape($name) ?>" value="true" <?= $default ? 'checked' : '' ?>><?= $escape($label) ?></label>
 <?php elseif ($type === 'select'): ?>
-<label><?= $escape($label) ?><select name="<?= $escape($name) ?>"><?php foreach (($field['choices'] ?? []) as $choice): if (!is_array($choice)) continue; $value = (string) ($choice['value'] ?? ''); ?><option value="<?= $escape($value) ?>" <?= (string) $default === $value ? 'selected' : '' ?>><?= $escape($choice['label'] ?? $value) ?></option><?php endforeach; ?></select></label>
+<label class="form-label"><?= $escape($label) ?><select class="form-select" name="<?= $escape($name) ?>"><?php foreach (($field['choices'] ?? []) as $choice): if (!is_array($choice)) continue; $value = (string) ($choice['value'] ?? ''); ?><option value="<?= $escape($value) ?>" <?= (string) $default === $value ? 'selected' : '' ?>><?= $escape($choice['label'] ?? $value) ?></option><?php endforeach; ?></select></label>
 <?php elseif ($type === 'text' || $type === 'password'): ?>
-<label><?= $escape($label) ?><input name="<?= $escape($name) ?>" type="<?= $type ?>" value="<?= $type === 'password' ? '' : $escape((string) $default) ?>" maxlength="512" <?= $type === 'password' ? 'autocomplete="new-password"' : '' ?>></label>
+<label class="form-label"><?= $escape($label) ?><input class="form-control" name="<?= $escape($name) ?>" type="<?= $type ?>" value="<?= $type === 'password' ? '' : $escape((string) $default) ?>" maxlength="512" <?= $type === 'password' ? 'autocomplete="new-password"' : '' ?>></label>
 <?php endif; ?>
 <?php endforeach; ?>
 <button class="button" <?= ($readOnly || empty($resources['clean'])) ? 'disabled' : '' ?>>Install <?= $escape($app) ?></button>

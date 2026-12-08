@@ -7,8 +7,8 @@ if (empty($resources['ok']) || !is_array($resources['records'] ?? null)): ?>
 <section><p><a href="?customer=<?= rawurlencode($selectedCustomer) ?>&amp;view=mail-domain&amp;domain=<?= rawurlencode($domain) ?>">Back to MAIL domain</a></p>
 <h2>DNS records / <?= $escape($domain) ?></h2>
 <p>Publish these records at your DNS provider when DNS for this domain is hosted outside Hestia. Some providers expect a relative name instead of the full name shown here.</p>
-<table><thead><tr><th>Name</th><th>Type</th><th>Priority</th><th>TTL</th><th>Value</th></tr></thead><tbody>
+<div class="units-table" role="table"><div class="units-table-header" role="row"><div class="units-table-cell" role="columnheader">Name</div><div class="units-table-cell" role="columnheader">Type</div><div class="units-table-cell" role="columnheader">Priority</div><div class="units-table-cell" role="columnheader">TTL</div><div class="units-table-cell" role="columnheader">Value</div></div>
 <?php foreach ($resources['records'] as $record): if (!is_array($record)) continue; ?>
-<tr><td><code><?= $escape($record['name'] ?? '') ?></code></td><td><?= $escape($record['type'] ?? '') ?></td><td><?= $escape($record['priority'] ?? '') ?></td><td><?= $escape($record['ttl'] ?? '') ?></td><td style="overflow-wrap:anywhere"><code><?= $escape($record['value'] ?? '') ?></code></td></tr>
+<div class="units-table-row" role="row"><div class="units-table-cell" role="cell"><code><?= $escape($record['name'] ?? '') ?></code></div><div class="units-table-cell" role="cell"><?= $escape($record['type'] ?? '') ?></div><div class="units-table-cell" role="cell"><?= $escape($record['priority'] ?? '') ?></div><div class="units-table-cell" role="cell"><?= $escape($record['ttl'] ?? '') ?></div><div class="units-table-cell" role="cell" style="overflow-wrap:anywhere"><code><?= $escape($record['value'] ?? '') ?></code></div></div>
 <?php endforeach; ?>
-</tbody></table></section>
+</div></section>

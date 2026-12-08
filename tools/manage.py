@@ -35,7 +35,8 @@ SUDOERS = Path('/etc/sudoers.d/reseller-for-hestia')
 STATE = Path('/var/lib/reseller-for-hestia')
 MARKER = '.addon-owner'
 LOCK_NAME = '.operation-lock'
-ASSETS = ('upload.js', 'archive-jobs.js', 'database-exports.js', 'terminal.js')
+ASSETS = ('upload.js', 'archive-jobs.js', 'database-exports.js', 'terminal.js',
+          'native-tables.js')
 
 
 def owned_dir(path):

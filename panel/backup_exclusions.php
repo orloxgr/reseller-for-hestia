@@ -26,8 +26,8 @@ $hints = ['web' => 'domain or domain:path', 'dns' => 'domain',
     if (!is_array($values)) $values = [];
     $values = array_filter($values, 'is_string');
 ?>
-<label><?= $escape($label) ?> (<?= $escape($hints[$key]) ?>)
-<input name="exclude_<?= $escape($key) ?>" value="<?= $escape(implode(', ', $values)) ?>" maxlength="4096"></label>
+<label class="form-label"><?= $escape($label) ?> (<?= $escape($hints[$key]) ?>)
+<input class="form-control" name="exclude_<?= $escape($key) ?>" value="<?= $escape(implode(', ', $values)) ?>" maxlength="4096"></label>
 <?php endforeach; ?>
 <button class="button" <?= $readOnly ? 'disabled' : '' ?>>Save exclusions</button>
 </form></section>
