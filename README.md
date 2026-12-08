@@ -45,7 +45,7 @@ Uninstall removes the addon code, route, assets, menu entry, sudo rule and state
 
 - Database SQL export requires private mount namespace support from `unshare` and `mount`.
 - Verify remote FTP backup uploads on hosts that confine Hestia's FTP client with AppArmor; Hestia can list a remote backup even when an upload fails.
-- WEB and MAIL Let's Encrypt issuance still needs a public-domain test. B2 and legacy Google backup providers also need real-provider tests.
+- WEB Let's Encrypt issuance passed through a temporary public ACME-only tunnel on an isolated Hestia lab. MAIL issuance and a direct public-DNS test remain. B2 and legacy Google backup providers also need real-provider tests.
 - The addon refuses an individual WEB, DNS or MAIL domain deletion if Hestia's native deletion would match another domain name.
 
 The code passed automated unit and security checks without skips on Linux Hestia labs. Real reseller sessions covered customer isolation, major resource flows, install, live-customer addon upgrade and clean uninstall, including on a server with existing users and addons. These results do not replace the remaining release checks.
