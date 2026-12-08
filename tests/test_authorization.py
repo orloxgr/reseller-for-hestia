@@ -65,6 +65,51 @@ class AuthorizationTests(unittest.TestCase):
     def request(self, actor, action, **fields):
         return self.service.dispatch(dict(actor=actor, action=action, **fields))
 
+    @unittest.skipUnless(os.name == 'posix', 'Native panel route symlinks require Linux')
+    def test_native_file_manager_route_requires_customer_ownership(self):
+        panel = Path(self.temporary.name) / 'panel-route'
+        panel.mkdir()
+        (panel / '.addon-owner').write_text('reseller-for-hestia\nmanifest-v1\n')
+        storage = Path(self.temporary.name) / 'filegator-tmp'
+        storage.mkdir(mode=0o711)
+        (storage / '.addon-owner').write_text('reseller-for-hestia\nmanifest-v1\n')
+        home = Path(self.temporary.name) / 'customer-home'
+        home.mkdir()
+        account = types.SimpleNamespace(pw_uid=os.getuid(), pw_gid=os.getgid())
+        def file_context(*_):
+            return 'clientone', account, os.open(home, os.O_PATH | os.O_DIRECTORY)
+        with mock.patch.object(reseller, 'FILEGATOR_ROUTES', panel / 'fm'), \
+             mock.patch.object(reseller, 'FILEGATOR_TMP', storage), \
+             mock.patch.object(reseller.pwd, 'getpwnam', return_value=account), \
+             mock.patch.object(self.service, '_file_context', side_effect=file_context):
+            with self.assertRaises(reseller.Refused):
+                self.request('resellerone', 'file-manager-open', customer='clienttwo')
+            self.assertFalse((panel / 'fm').exists())
+            opened = self.request('resellerone', 'file-manager-open', customer='clientone')
+            self.assertEqual(opened['url'], '/plugins/reseller/fm/clientone/')
+            self.assertTrue(Path(opened['tmp_path']).is_dir())
+            self.assertEqual(Path(opened['tmp_path']).stat().st_mode & 0o777, 0o700)
+            link = panel / 'fm/clientone/index.php'
+            self.assertTrue(link.is_symlink())
+            self.assertEqual(os.readlink(link), '../../index.php')
+            self.assertTrue((home / '.ssh').is_dir())
+            self.assertEqual(self.request('resellerone', 'file-manager-access',
+                                          customer='clientone')['customer'], 'clientone')
+            with self.assertRaises(reseller.Refused):
+                self.request('resellertwo', 'file-manager-access', customer='clientone')
+            cache = Path(opened['tmp_path'])
+            (cache / 'temporary-upload').write_text('test')
+            self.service._retire_file_manager_context('resellerone', 'clientone', 'client-1',
+                                                      remove_route=True)
+            self.assertFalse(cache.exists())
+            self.assertFalse((panel / 'fm').exists())
+            opened = self.request('resellerone', 'file-manager-open', customer='clientone')
+            link = panel / 'fm/clientone/index.php'
+            link.unlink()
+            link.write_text('unmanaged')
+            with self.assertRaisesRegex(reseller.Refused, 'route changed'):
+                self.request('resellerone', 'file-manager-open', customer='clientone')
+
     def test_existing_archive_jobs_gain_batch_column_without_losing_history(self):
         legacy_state = Path(self.temporary.name) / 'legacy-state'
         legacy_state.mkdir()
@@ -534,8 +579,8 @@ class AuthorizationTests(unittest.TestCase):
                                 ('a' * 32, 'resellerone', 'clientone', 'client-1',
                                  'fs-archive-create', 'data', 'data.zip', 'queued', '', None, now, now))
         with self.assertRaises(reseller.Refused):
-            self.request('resellertwo', 'fs-archive-jobs', customer='clientone')
-        jobs = self.request('resellerone', 'fs-archive-jobs', customer='clientone')['jobs']
+            self.service.archive_jobs('resellertwo', {'customer': 'clientone'})
+        jobs = self.service.archive_jobs('resellerone', {'customer': 'clientone'})['jobs']
         self.assertEqual([job['id'] for job in jobs], ['a' * 32])
         with self.assertRaisesRegex(reseller.Refused, 'archive job'):
             self.request('resellerone', 'delete-customer', customer='clientone', confirm='clientone')
@@ -572,9 +617,15 @@ class AuthorizationTests(unittest.TestCase):
         self.assertEqual(cleanup.call_count, 0)
         self.assertEqual(self.service.db.execute(
             'SELECT COUNT(*) FROM archive_jobs WHERE customer=?', ('clientone',)).fetchone()[0], 0)
-        self.assertEqual(self.request('resellertwo', 'fs-archive-jobs', customer='clientone')['jobs'], [])
+        self.assertEqual(self.service.archive_jobs('resellertwo', {'customer': 'clientone'})['jobs'], [])
         with self.assertRaises(reseller.Refused):
-            self.request('resellerone', 'fs-archive-jobs', customer='clientone')
+            self.service.archive_jobs('resellerone', {'customer': 'clientone'})
+
+    def test_old_file_manager_api_is_retired(self):
+        for action in ('fs-list', 'fs-read', 'fs-write', 'fs-upload', 'fs-upload-chunk',
+                       'fs-archive-create', 'fs-archive-jobs', 'fs-download-selected'):
+            with self.subTest(action=action), self.assertRaisesRegex(reseller.Refused, 'retired'):
+                self.request('resellerone', action, customer='clientone')
 
     def test_transfer_keeps_old_owner_if_staging_needs_review(self):
         now = int(time.time())
@@ -2138,7 +2189,7 @@ class AuthorizationTests(unittest.TestCase):
         self.service.services = lambda: {'web': True, 'db': True}
         self.service._web_domain = web
         self.service._quick_catalog = catalog
-        self.service.files = lambda *args: {'entries': []}
+        self.service._quick_root_clean = lambda *args: None
         self.service._resource = lambda username, kind, domain=None: (
             {'clientone_owned': {'TYPE': 'mysql', 'HOST': 'localhost',
                                  'DBUSER': 'clientone_dbuser', 'SUSPENDED': 'no'}}
@@ -2178,6 +2229,29 @@ class AuthorizationTests(unittest.TestCase):
                 self.request('resellerone', 'resource-change', customer='clientone', **base,
                              app_options=json.dumps(dict(existing, **changed)))
         self.assertEqual(len([call for call in calls if call[2] == 'install']), 2)
+
+    @unittest.skipUnless(os.name == 'posix', 'Directory handles require Linux')
+    def test_quick_install_checks_all_entries_without_following_links(self):
+        home = Path(self.temporary.name) / 'quick-home'
+        webroot = home / 'web/site.example/public_html'
+        webroot.mkdir(parents=True)
+        (webroot / 'index.html').write_text('default')
+        (webroot / 'robots.txt').write_text('default')
+        account = types.SimpleNamespace(pw_uid=os.getuid(), pw_gid=os.getgid())
+        def file_context(*_):
+            return 'clientone', account, os.open(home, os.O_PATH | os.O_DIRECTORY)
+        with mock.patch.object(self.service, '_file_context', side_effect=file_context):
+            self.service._quick_root_clean('resellerone', 'clientone', 'site.example')
+            for number in range(201):
+                (webroot / f'extra-{number:03d}').write_text('data')
+            with self.assertRaisesRegex(reseller.Refused, 'contains files'):
+                self.service._quick_root_clean('resellerone', 'clientone', 'site.example')
+            for number in range(201):
+                (webroot / f'extra-{number:03d}').unlink()
+            (webroot / 'index.html').unlink()
+            (webroot / 'index.html').symlink_to(home / 'outside')
+            with self.assertRaisesRegex(reseller.Refused, 'contains files'):
+                self.service._quick_root_clean('resellerone', 'clientone', 'site.example')
 
     def test_mail_dns_help_uses_owned_domain_and_native_dkim(self):
         state = {'dkim': 'yes'}

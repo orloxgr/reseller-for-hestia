@@ -34,6 +34,8 @@ if os.name == 'posix':
 HESTIA = Path('/usr/local/hestia')
 STATE = Path('/var/lib/reseller-for-hestia')
 ACTIVE = Path('/opt/reseller-for-hestia')
+FILEGATOR_ROUTES = Path('/usr/local/hestia/web/plugins/reseller/fm')
+FILEGATOR_TMP = Path('/var/cache/reseller-for-hestia-fm')
 PMA_SSO = Path('/usr/share/phpmyadmin/hestia-sso.php')
 USER = re.compile(r'^[A-Za-z](?:[A-Za-z0-9_-]{0,28}[A-Za-z0-9])?$')
 PACKAGE = re.compile(r'^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,62}[A-Za-z0-9])?$')
@@ -407,6 +409,144 @@ class Service:
         if identity != row['identity']:
             raise Refused('Customer account identity changed.')
         return fields
+
+    def file_manager_access(self, actor, request, create_route=False):
+        username = identifier(request.get('customer'), USER, 'customer')
+        fields = self.customer(username, actor)
+        if fields.get('SUSPENDED') == 'yes':
+            raise Refused('Customer account is suspended.')
+        ownership = self.db.execute('SELECT identity FROM customers WHERE username=? AND reseller=?',
+                                    (username, actor)).fetchone()
+        if ownership is None:
+            raise Refused('Customer does not belong to this reseller.')
+        tmp_root = FILEGATOR_TMP
+        root_info = tmp_root.lstat()
+        marker = tmp_root / '.addon-owner'
+        marker_info = marker.lstat()
+        if (not stat.S_ISDIR(root_info.st_mode) or root_info.st_uid != 0 or
+                stat.S_IMODE(root_info.st_mode) != 0o711 or
+                not stat.S_ISREG(marker_info.st_mode) or marker_info.st_uid != 0 or
+                marker_info.st_nlink != 1 or
+                marker.read_text(encoding='utf-8') not in
+                ('reseller-for-hestia\n', 'reseller-for-hestia\nmanifest-v1\n')):
+            raise Refused('File manager temporary storage changed.')
+        identity = ownership['identity']
+        label = hashlib.sha256((actor + '\0' + username + '\0' + identity).encode()).hexdigest()
+        tmp_leaf = tmp_root / label
+        web_account = pwd.getpwnam('hestiaweb')
+        try:
+            tmp_leaf.mkdir(mode=0o700)
+            os.chown(tmp_leaf, web_account.pw_uid, web_account.pw_gid)
+            os.chmod(tmp_leaf, 0o700)
+        except FileExistsError:
+            pass
+        leaf_info = tmp_leaf.lstat()
+        if (not stat.S_ISDIR(leaf_info.st_mode) or leaf_info.st_uid != web_account.pw_uid or
+                stat.S_IMODE(leaf_info.st_mode) != 0o700):
+            raise Refused('File manager temporary storage changed.')
+        if create_route:
+            _, account, home_fd = self._file_context(actor, dict(customer=username))
+            try:
+                created_ssh = False
+                try:
+                    os.mkdir('.ssh', mode=0o700, dir_fd=home_fd)
+                    created_ssh = True
+                except FileExistsError:
+                    pass
+                if created_ssh:
+                    try:
+                        ssh_fd = os.open('.ssh', os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+                                         dir_fd=home_fd)
+                        try:
+                            os.fchown(ssh_fd, account.pw_uid, account.pw_gid)
+                            os.fchmod(ssh_fd, 0o700)
+                        finally:
+                            os.close(ssh_fd)
+                    except Exception:
+                        try:
+                            os.rmdir('.ssh', dir_fd=home_fd)
+                        except OSError:
+                            pass
+                        raise
+            finally:
+                os.close(home_fd)
+            root = FILEGATOR_ROUTES
+            panel_route = root.parent
+            if (panel_route.is_symlink() or not panel_route.is_dir() or
+                    (panel_route / '.addon-owner').read_text(encoding='utf-8') not in
+                    ('reseller-for-hestia\n', 'reseller-for-hestia\nmanifest-v1\n')):
+                raise Refused('Addon panel route changed.')
+            if root.is_symlink():
+                raise Refused('File manager route changed.')
+            root.mkdir(mode=0o755, exist_ok=True)
+            root_info = root.stat()
+            if not root.is_dir() or root_info.st_uid != 0 or root_info.st_mode & 0o022:
+                raise Refused('File manager route changed.')
+            route = root / username
+            if route.is_symlink():
+                raise Refused('Customer file manager route changed.')
+            route.mkdir(mode=0o755, exist_ok=True)
+            route_info = route.stat()
+            if not route.is_dir() or route_info.st_uid != 0 or route_info.st_mode & 0o022:
+                raise Refused('Customer file manager route changed.')
+            entry = route / 'index.php'
+            if not entry.is_symlink() and (entry.exists() or any(route.iterdir())):
+                raise Refused('Customer file manager route changed.')
+            if not entry.is_symlink():
+                entry.symlink_to('../../index.php')
+            if os.readlink(entry) != '../../index.php' or set(route.iterdir()) != {entry}:
+                raise Refused('Customer file manager route changed.')
+        return dict(customer=username, url='/plugins/reseller/fm/' + username + '/',
+                    tmp_path=str(tmp_leaf) + '/')
+
+    def _retire_file_manager_context(self, actor, username, identity, remove_route=False):
+        """Remove only the FileGator cache and route owned by this customer context."""
+        label = hashlib.sha256((actor + '\0' + username + '\0' + identity).encode()).hexdigest()
+        root = FILEGATOR_TMP
+        if root.exists() or root.is_symlink():
+            info = root.lstat()
+            marker = root / '.addon-owner'
+            if (not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or
+                    stat.S_IMODE(info.st_mode) != 0o711 or marker.is_symlink() or
+                    not marker.is_file() or marker.read_text(encoding='utf-8') not in
+                    ('reseller-for-hestia\n', 'reseller-for-hestia\nmanifest-v1\n')):
+                raise Refused('File manager temporary storage changed.')
+            leaf = root / label
+            if leaf.exists() or leaf.is_symlink():
+                web_uid = pwd.getpwnam('hestiaweb').pw_uid
+                info = leaf.lstat()
+                if (not stat.S_ISDIR(info.st_mode) or info.st_uid != web_uid or
+                        stat.S_IMODE(info.st_mode) != 0o700):
+                    raise Refused('Customer file manager storage changed.')
+                contents = list(leaf.iterdir())
+                for item in contents:
+                    info = item.lstat()
+                    if (not stat.S_ISREG(info.st_mode) or info.st_uid != web_uid or
+                            info.st_nlink != 1):
+                        raise Refused('Customer file manager storage changed.')
+                for item in contents:
+                    item.unlink()
+                leaf.rmdir()
+        if not remove_route:
+            return
+        routes = FILEGATOR_ROUTES
+        if not routes.exists() and not routes.is_symlink():
+            return
+        info = routes.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+            raise Refused('File manager route changed.')
+        route = routes / username
+        if route.exists() or route.is_symlink():
+            info = route.lstat()
+            entry = route / 'index.php'
+            if (not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022 or
+                    set(route.iterdir()) != {entry} or not entry.is_symlink() or
+                    os.readlink(entry) != '../../index.php'):
+                raise Refused('Customer file manager route changed.')
+            entry.unlink()
+            route.rmdir()
+        if not any(routes.iterdir()):
+            routes.rmdir()
 
     def _terminal_folder(self):
         folder = self.state / 'terminals'
@@ -881,6 +1021,7 @@ class Service:
             for job in self.db.execute('SELECT id FROM database_export_jobs WHERE customer=? AND reseller=?',
                                        (username, reseller)).fetchall():
                 self._database_export_cleanup(job['id'])
+            self._retire_file_manager_context(reseller, username, identity, remove_route=True)
             self.db.execute('DELETE FROM customers WHERE username=? AND reseller=?', (username, reseller))
             self.db.execute('DELETE FROM archive_jobs WHERE customer=? AND reseller=?', (username, reseller))
             self.db.execute('DELETE FROM database_export_jobs WHERE customer=? AND reseller=?',
@@ -2122,6 +2263,26 @@ class Service:
             raise Refused('Hestia application options are unavailable.')
         return data
 
+    def _quick_root_clean(self, actor, username, domain):
+        # Inspect the complete directory. The retired Files API listed only its
+        # first page, which could miss a file after entry 200.
+        _, _, directory_fd = self._file_context(actor, {'customer': username})
+        try:
+            for component in ('web', domain, 'public_html'):
+                next_fd = os.open(component, os.O_RDONLY | os.O_DIRECTORY |
+                                  os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=directory_fd)
+                os.close(directory_fd)
+                directory_fd = next_fd
+            with os.scandir(directory_fd) as entries:
+                for entry in entries:
+                    if (entry.name not in ('index.html', 'robots.txt') or
+                            not stat.S_ISREG(entry.stat(follow_symlinks=False).st_mode)):
+                        raise Refused('Web root contains files or links.')
+        except OSError as exc:
+            raise Refused('Web root is unavailable.') from exc
+        finally:
+            os.close(directory_fd)
+
     def _quick_install(self, actor, username, request):
         if not self.services()['web']:
             raise Refused('Web service is disabled.')
@@ -2133,11 +2294,7 @@ class Service:
         catalog = self._quick_fields(username, domain, app)
         if catalog.get('clean') is not True:
             raise Refused('Remove existing web files before installing an application.')
-        listing = self.files(actor, dict(action='fs-list', customer=username,
-                                         path=f'web/{domain}/public_html'))['entries']
-        if any(item.get('name') not in ('index.html', 'robots.txt') or
-               item.get('kind') != 'file' for item in listing):
-            raise Refused('Web root contains files or links.')
+        self._quick_root_clean(actor, username, domain)
         raw = request.get('app_options')
         if not isinstance(raw, str) or len(raw.encode('utf-8')) > 32768:
             raise Refused('Invalid application options.')
@@ -4831,6 +4988,9 @@ class Service:
                     for job in self.db.execute('SELECT id FROM database_export_jobs WHERE customer=? AND reseller=?',
                                                (username, source)).fetchall():
                         self._database_export_cleanup(job['id'])
+                    identity = self.db.execute('SELECT identity FROM customers WHERE username=? AND reseller=?',
+                                               (username, source)).fetchone()['identity']
+                    self._retire_file_manager_context(source, username, identity)
                     self.db.execute('DELETE FROM database_export_jobs WHERE customer=? AND reseller=?',
                                     (username, source))
                     self.db.execute('UPDATE customers SET reseller=? WHERE username=? AND reseller=?',
@@ -4856,6 +5016,8 @@ class Service:
                 raise
         if role != 'reseller':
             raise Refused('Reseller access required.')
+        if action in ('file-manager-open', 'file-manager-access'):
+            return self.file_manager_access(actor, request, action == 'file-manager-open')
         if action == 'create-customer':
             return self._create_customer(actor, request)
         if action == 'delete-customer':
@@ -4873,15 +5035,8 @@ class Service:
             return self.database_sso(actor, request)
         if action == 'database-exports':
             return self.database_exports(actor, request)
-        if action in ('fs-list', 'fs-search', 'fs-read', 'fs-write', 'fs-create', 'fs-mkdir', 'fs-delete', 'fs-delete-tree', 'fs-chmod',
-                      'fs-upload', 'fs-move', 'fs-copy'):
-            return self.files(actor, request)
-        if action in FILE_JOB_ACTIONS:
-            return self.archive_start(actor, request)
-        if action == 'fs-archive-jobs':
-            return self.archive_jobs(actor, request)
-        if action == 'fs-upload-chunk':
-            return self.upload_chunk(actor, request)
+        if action.startswith('fs-'):
+            raise Refused('The old Files API has been retired. Use Hestia File Manager.')
         if action in ('account-view', 'account-change'):
             return self.profile(actor, request)
         if action in ('api-list', 'api-create', 'api-show', 'api-delete'):
@@ -4993,10 +5148,6 @@ def main():
             service = Service()
             service.runtime_lock_fd = lock_fd
             service.connect()
-            if sys.argv[1:] == ['--download']:
-                return service.download(request)
-            if sys.argv[1:] == ['--download-selected']:
-                return service.selected_download(request)
             if sys.argv[1:] == ['--backup-download']:
                 return service.backup_download(request)
             if sys.argv[1:] == ['--web-log-download']:

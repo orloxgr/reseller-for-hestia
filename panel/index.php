@@ -78,6 +78,15 @@ $bridge = static function (array $request) use ($root): array {
     return ['ok' => false, 'error' => 'Operation failed. Check Hestia action log.'];
 };
 
+$routePath = parse_url((string) ($_SERVER['REQUEST_URI'] ?? ''), PHP_URL_PATH);
+if (is_string($routePath) &&
+    preg_match('#^/plugins/reseller/fm/([A-Za-z](?:[A-Za-z0-9_-]{0,28}[A-Za-z0-9])?)/$#D',
+               $routePath, $filegatorMatch)) {
+    $filegatorCustomer = $filegatorMatch[1];
+    require __DIR__ . '/filegator.php';
+    exit;
+}
+
 if ($_SERVER['REQUEST_METHOD'] === 'GET' && ($_GET['format'] ?? '') === 'status') {
     $status = $bridge(['actor' => $actor, 'action' => 'status']);
     if (empty($status['ok'])) {
@@ -90,14 +99,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' && ($_GET['format'] ?? '') === 'status'
 }
 
 if ($_SERVER['REQUEST_METHOD'] === 'GET' && ($_GET['format'] ?? '') === 'archive-jobs') {
-    $customer = $_GET['customer'] ?? null;
-    $result = is_string($customer)
-        ? $bridge(['actor' => $actor, 'action' => 'fs-archive-jobs', 'customer' => $customer])
-        : ['ok' => false, 'error' => 'Invalid customer.'];
-    if (empty($result['ok'])) http_response_code(403);
-    header('Content-Type: application/json; charset=utf-8');
-    echo json_encode($result, JSON_THROW_ON_ERROR);
-    exit;
+    http_response_code(410);
+    exit('The old Files endpoint has been retired.');
 }
 
 if ($_SERVER['REQUEST_METHOD'] === 'GET' && ($_GET['format'] ?? '') === 'database-exports') {
@@ -144,60 +147,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['format'] ?? '') === 'termi
 }
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'fs-download-selected') {
-    $customer = $_POST['customer'] ?? null;
-    $paths = $_POST['paths'] ?? null;
-    if ($readOnly || !is_string($_POST['token'] ?? null) ||
-        !hash_equals((string) ($_SESSION['token'] ?? ''), $_POST['token']) ||
-        !is_string($customer) || !is_array($paths) || count($paths) < 1 || count($paths) > 200 ||
-        count(array_filter($paths, 'is_string')) !== count($paths)) {
-        http_response_code(403);
-        exit('Selected download refused.');
-    }
-    $request = json_encode(['actor' => $actor, 'action' => 'fs-download-selected',
-                            'customer' => $customer, 'paths' => array_values($paths)], JSON_THROW_ON_ERROR);
-    if (strlen($request) > 65536) {
-        http_response_code(400);
-        exit('Selected paths are too long.');
-    }
-    session_write_close();
-    set_time_limit(0);
-    $pipes = [];
-    $process = proc_open(['/usr/bin/sudo', '-n', $root . '/bin/v-reseller-hestia', '--download-selected'],
-                         [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
-                         $pipes, null, ['PATH' => '/usr/bin:/bin']);
-    if (!is_resource($process)) {
-        http_response_code(503);
-        exit('Download service is unavailable.');
-    }
-    for ($offset = 0, $length = strlen($request); $offset < $length;) {
-        $written = fwrite($pipes[0], substr($request, $offset));
-        if ($written === false || $written === 0) break;
-        $offset += $written;
-    }
-    fclose($pipes[0]);
-    $head = fgets($pipes[1], 4096);
-    $meta = is_string($head) ? json_decode($head, true) : null;
-    if (!is_array($meta) || empty($meta['ok']) || ($meta['stream'] ?? null) !== true) {
-        fclose($pipes[1]);
-        fclose($pipes[2]);
-        proc_close($process);
-        http_response_code(403);
-        exit($escape($meta['error'] ?? 'Selected download refused.'));
-    }
-    header('Content-Type: application/zip');
-    header('X-Content-Type-Options: nosniff');
-    header('X-Accel-Buffering: no');
-    header('Content-Disposition: attachment; filename="selected.zip"');
-    while (!feof($pipes[1])) {
-        $chunk = fread($pipes[1], 65536);
-        if ($chunk === false || connection_aborted()) break;
-        echo $chunk;
-        flush();
-    }
-    fclose($pipes[1]);
-    fclose($pipes[2]);
-    proc_close($process);
-    exit;
+    http_response_code(410);
+    exit('The old Files endpoint has been retired.');
 }
 
 if ($_SERVER['REQUEST_METHOD'] === 'GET' &&
@@ -205,6 +156,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' &&
     $customer = $_GET['customer'] ?? null;
     $selected = array_intersect_key($_GET, array_flip(['download', 'preview', 'backup_download', 'database_download', 'web_log_download']));
     $mode = array_key_first($selected);
+    if ($mode === 'download' || $mode === 'preview') {
+        http_response_code(410);
+        exit('The old Files endpoint has been retired.');
+    }
     $path = $mode !== null ? $selected[$mode] : null;
     if (!is_string($customer) || !is_string($path) || count($selected) !== 1) {
         http_response_code(400);
@@ -226,9 +181,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' &&
         http_response_code(400);
         exit('Invalid web log type.');
     }
-    $actions = ['download' => ['--download', 'fs-download', 'path'],
-                'preview' => ['--download', 'fs-download', 'path'],
-                'backup_download' => ['--backup-download', 'backup-download', 'backup'],
+    $actions = ['backup_download' => ['--backup-download', 'backup-download', 'backup'],
                 'database_download' => ['--database-download', 'database-download', 'database'],
                 'web_log_download' => ['--web-log-download', 'web-log-download', 'domain']];
     [$commandMode, $action, $field] = $actions[$mode];
@@ -245,7 +198,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' &&
     $downloadRequest = ['actor' => $actor, 'action' => $action,
                         'customer' => $customer,
                         $mode === 'database_download' ? 'job_id' : $field => $path];
-    if ($mode === 'preview') $downloadRequest['preview'] = true;
     if ($mode === 'web_log_download') $downloadRequest['log_type'] = $logType;
     if ($range !== null) $downloadRequest['range'] = $range;
     fwrite($pipes[0], json_encode($downloadRequest, JSON_THROW_ON_ERROR));
@@ -279,16 +231,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' &&
         http_response_code(403);
         exit('Invalid web log download metadata.');
     }
-    $previewTypes = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
-    if ($mode === 'preview' && !in_array($meta['mime'] ?? null, $previewTypes, true)) {
-        fclose($pipes[1]);
-        fclose($pipes[2]);
-        proc_close($process);
-        http_response_code(403);
-        exit('Image preview refused.');
-    }
-    header('Content-Type: ' . ($mode === 'preview' ? $meta['mime'] :
-        ($mode === 'database_download' ? 'application/gzip' : 'application/octet-stream')));
+    header('Content-Type: ' . ($mode === 'database_download' ? 'application/gzip' : 'application/octet-stream'));
     header('X-Content-Type-Options: nosniff');
     header('Accept-Ranges: bytes');
     if ($range !== null) {
@@ -297,8 +240,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' &&
                ($meta['offset'] + $meta['size'] - 1) . '/' . $meta['total_size']);
     }
     header('Content-Length: ' . $meta['size']);
-    header('Content-Disposition: ' . ($mode === 'preview' ? 'inline' : 'attachment') .
-           '; filename="download"; filename*=UTF-8\'\'' . rawurlencode($filename));
+    header('Content-Disposition: attachment; filename="download"; filename*=UTF-8\'\'' . rawurlencode($filename));
     while (!feof($pipes[1])) {
         $chunk = fread($pipes[1], 65536);
         if ($chunk === false) break;
@@ -326,12 +268,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         http_response_code(400);
         exit('Invalid operation.');
     }
+    if (str_starts_with($action, 'fs-')) {
+        http_response_code(410);
+        exit('The old Files endpoint has been retired.');
+    }
     $request = ['actor' => $actor, 'action' => $action];
     foreach (['reseller', 'customer', 'username', 'resolution', 'password', 'email', 'panel_package', 'name', 'package', 'language', 'theme', 'confirm', 'target_folder', 'create_dns', 'create_mail', 'dnssec', 'antispam', 'antivirus', 'dkim', 'reject', 'relay_enabled',
               'job', 'minute', 'hour', 'day', 'month', 'weekday', 'command', 'kind', 'operation',
               'domain', 'app', 'ip', 'ns1', 'ns2', 'ns3', 'ns4', 'ns5', 'ns6', 'ns7', 'ns8', 'template', 'ttl', 'soa', 'exp', 'status', 'alias', 'forward', 'redirect', 'http_code', 'log_type', 'record', 'record_type', 'value', 'priority', 'record_id', 'target_domain', 'subdirectory',
               'account', 'quota', 'aliases', 'forwards', 'discard_all', 'forward_only', 'database', 'dbuser', 'backup', 'snapshot', 'component', 'object', 'notification_id', 'exclude_web', 'exclude_dns', 'exclude_mail', 'exclude_db', 'exclude_cron', 'exclude_user', 'ftp_suffix', 'ftp_user', 'ftp_path', 'stats_user', 'ssh_key', 'key_id',
-              'destination', 'path', 'content', 'mode', 'message', 'certificate', 'private_key', 'ca_certificate', 'webmail', 'key_algo', 'relay_host', 'relay_port', 'relay_user', 'relay_password', 'db_target', 'charset', 'stats_system', 'fastcgi_duration', 'enabled', 'login_ips', 'access_key', 'api_comment', 'upload_id', 'proxy_extensions', 'selector', 'sort_order'] as $field) {
+              'destination', 'path', 'content', 'mode', 'message', 'certificate', 'private_key', 'ca_certificate', 'webmail', 'key_algo', 'relay_host', 'relay_port', 'relay_user', 'relay_password', 'db_target', 'charset', 'stats_system', 'fastcgi_duration', 'enabled', 'login_ips', 'access_key', 'api_comment', 'proxy_extensions', 'selector', 'sort_order'] as $field) {
         if (isset($_POST[$field]) && is_string($_POST[$field])) $request[$field] = $_POST[$field];
     }
     if (isset($_POST['allowed_packages']) && is_array($_POST['allowed_packages'])) {
@@ -342,15 +288,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
     if (isset($_POST['api_permissions']) && is_array($_POST['api_permissions'])) {
         $request['api_permissions'] = array_values($_POST['api_permissions']);
-    }
-    if (in_array($action, ['fs-archive-create', 'fs-batch-copy', 'fs-batch-move', 'fs-batch-delete'], true) && isset($_POST['paths'])) {
-        $paths = $_POST['paths'];
-        if (!is_array($paths) || count($paths) < 1 || count($paths) > 200 ||
-            count(array_filter($paths, 'is_string')) !== count($paths)) {
-            $failure = 'Select between 1 and 200 files or folders.';
-        } else {
-            $request['paths'] = array_values($paths);
-        }
     }
     if ($action === 'resource-change' && ($request['kind'] ?? '') === 'backup' &&
         ($request['operation'] ?? '') === 'restore-selected') {
@@ -379,27 +316,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $credentialEmail = reseller_credential_email($request, $_POST['credential_email'] ?? null);
     } catch (InvalidArgumentException $exception) {
         $failure = $exception->getMessage();
-    }
-    if ($action === 'fs-upload' || $action === 'fs-upload-chunk') {
-        $upload = $_FILES['upload'] ?? null;
-        if (!is_array($upload) || ($upload['error'] ?? null) !== UPLOAD_ERR_OK ||
-            !is_string($upload['tmp_name'] ?? null) || !is_uploaded_file($upload['tmp_name']) ||
-            !is_int($upload['size'] ?? null) || $upload['size'] < 1 || $upload['size'] > 1024 * 1024) {
-            $failure = 'Upload chunk failed or exceeds 1 MiB.';
-        } else {
-            $request['upload_path'] = $upload['tmp_name'];
-        }
-    }
-    if ($action === 'fs-upload-chunk') {
-        foreach (['size', 'offset'] as $number) {
-            if (!is_string($_POST[$number] ?? null) || !ctype_digit($_POST[$number]) ||
-                strlen($_POST[$number]) > 12) $failure = 'Invalid upload position.';
-            else $request[$number] = (int) $_POST[$number];
-        }
-        $result = $failure === '' ? $bridge($request) : ['ok' => false, 'error' => $failure];
-        header('Content-Type: application/json; charset=utf-8');
-        echo json_encode($result, JSON_THROW_ON_ERROR);
-        exit;
     }
     if ($action === 'database-sso') {
         $request['client_ip'] = (string) ($_SESSION['user_combined_ip'] ?? '');
@@ -432,10 +348,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 exit;
             }
             $message = isset($result['job_id'])
-                ? ($action === 'database-export-start' ? 'Database export started. Its status appears below.' :
-                   (in_array($action, ['fs-batch-copy', 'fs-batch-move', 'fs-batch-delete'], true)
-                    ? 'File job started. Its status appears below.' : 'ZIP job started. Its status appears below.'))
-                : 'Operation completed.';
+                ? 'Database export started. Its status appears below.' : 'Operation completed.';
             if ($credentialEmail !== null) {
                 if (!reseller_credential_email_matches($request, $result)) {
                     http_response_code(502);
@@ -512,6 +425,16 @@ if ($role === 'reseller' && $selectedCustomer === '' &&
     http_response_code(404);
     exit('Customer service unavailable.');
 }
+if ($role === 'reseller' && $selectedCustomer !== '' && $view === 'files') {
+    $opened = $bridge(['actor' => $actor, 'action' => 'file-manager-open',
+                       'customer' => $selectedCustomer]);
+    $expectedUrl = '/plugins/reseller/fm/' . rawurlencode($selectedCustomer) . '/';
+    if (!empty($opened['ok']) && ($opened['url'] ?? null) === $expectedUrl) {
+        header('Location: ' . $expectedUrl, true, 303);
+        exit;
+    }
+    $failure = (string) ($opened['error'] ?? 'Native File Manager is unavailable.');
+}
 $activeTab = $view;
 foreach ([
     'web' => ['web-domain', 'web-logs', 'quick-apps', 'quick-app'],
@@ -529,22 +452,13 @@ $domain = is_string($_GET['domain'] ?? null) ? $_GET['domain'] : '';
 $backupName = is_string($_GET['backup'] ?? null) ? $_GET['backup'] : '';
 $snapshotName = is_string($_GET['snapshot'] ?? null) ? $_GET['snapshot'] : '';
 $resticFolder = is_string($_GET['folder'] ?? null) ? $_GET['folder'] : '';
-$filePath = is_string($_GET['path'] ?? null) ? $_GET['path'] : '';
 $filePageRaw = $_GET['page'] ?? '0';
 $filePage = is_string($filePageRaw) && strlen($filePageRaw) <= 7 && ctype_digit($filePageRaw)
     ? (int) $filePageRaw : 0;
 $searchQuery = is_string($_GET['q'] ?? null) ? $_GET['q'] : '';
-$searchPageRaw = $_GET['search_page'] ?? '0';
-$searchPage = is_string($searchPageRaw) && strlen($searchPageRaw) <= 7 && ctype_digit($searchPageRaw)
-    ? (int) $searchPageRaw : 0;
-$editFile = is_string($_GET['file'] ?? null) ? $_GET['file'] : '';
 $cron = null;
 $resources = null;
-$files = null;
-$archiveJobs = null;
-$searchResults = null;
 $databaseExports = null;
-$editor = null;
 $profile = null;
 $sshKeys = null;
 $apiKeys = null;
@@ -575,20 +489,6 @@ if ($role === 'reseller' && $selectedCustomer !== '') {
         if ($view === 'db' && !empty($resources['ok'])) {
             $databaseExports = $bridge(['actor' => $actor, 'action' => 'database-exports',
                                         'customer' => $selectedCustomer]);
-        }
-    } elseif ($view === 'files') {
-        $files = $bridge(['actor' => $actor, 'action' => 'fs-list', 'customer' => $selectedCustomer,
-                          'path' => $filePath, 'page' => $filePage]);
-        if ($searchQuery !== '') {
-            $searchResults = $bridge(['actor' => $actor, 'action' => 'fs-search',
-                                      'customer' => $selectedCustomer, 'path' => $filePath,
-                                      'query' => $searchQuery, 'page' => $searchPage]);
-        }
-        $archiveJobs = $bridge(['actor' => $actor, 'action' => 'fs-archive-jobs',
-                                'customer' => $selectedCustomer]);
-        if ($editFile !== '') {
-            $editor = $bridge(['actor' => $actor, 'action' => 'fs-read', 'customer' => $selectedCustomer,
-                               'path' => $editFile]);
         }
     } elseif ($view === 'account') {
         $profile = $bridge(['actor' => $actor, 'action' => 'account-view', 'customer' => $selectedCustomer]);
@@ -744,7 +644,6 @@ if ($role === 'reseller' && $selectedCustomer !== '') {
     ];
     require __DIR__ . ($resourceTemplates[$view] ?? '/resources.php');
 endif; ?>
-<?php if ($files !== null) require __DIR__ . '/files.php'; ?>
 <?php if ($profile !== null) require __DIR__ . '/account.php'; ?>
 <?php if ($terminal !== null) require __DIR__ . '/terminal.php'; ?>
 <?php if ($view === 'cron'): ?>

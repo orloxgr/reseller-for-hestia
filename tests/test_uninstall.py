@@ -37,15 +37,17 @@ class UninstallTests(unittest.TestCase):
             'COMMAND': root / 'hestia/bin/v-reseller-hestia',
             'SUDOERS': root / 'etc/sudoers.d/reseller-for-hestia',
             'STATE': root / 'var/lib/reseller-for-hestia',
+            'FILEGATOR_TMP': root / 'var/cache/reseller-for-hestia-fm',
         }
         for name, value in paths.items():
             patcher = patch.object(manage, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
-        for name in ('RELEASES', 'ROUTE', 'STATE'):
+        for name in ('RELEASES', 'ROUTE', 'STATE', 'FILEGATOR_TMP'):
             directory = paths[name]
             directory.mkdir(parents=True)
             (directory / '.addon-owner').write_text(manage.ID + '\n')
+        paths['FILEGATOR_TMP'].chmod(0o711)
         (paths['ROUTE'] / 'index.php').write_text('<?php\n// Managed by ' + manage.ID + '\n')
         for name, first in (('MENU', '// Managed by '), ('COMMAND', '#!/bin/sh\n# Managed by '),
                             ('SUDOERS', '# Managed by ')):
@@ -67,7 +69,8 @@ class UninstallTests(unittest.TestCase):
     def test_removes_only_addon_owned_artifacts(self):
         manage.uninstall()
         self.assertTrue((self.native / 'user.conf').exists())
-        for name in ('RELEASES', 'ROUTE', 'MENU', 'COMMAND', 'SUDOERS', 'STATE'):
+        for name in ('RELEASES', 'ROUTE', 'MENU', 'COMMAND', 'SUDOERS', 'STATE',
+                     'FILEGATOR_TMP'):
             self.assertFalse(self.paths[name].exists(), name)
 
     def test_refuses_foreign_file_without_deleting_anything(self):
@@ -84,6 +87,33 @@ class UninstallTests(unittest.TestCase):
             manage.uninstall()
         self.assertTrue((self.paths['ROUTE'] / 'foreign.php').exists())
         self.assertTrue(self.paths['STATE'].exists())
+
+    @unittest.skipUnless(os.name == 'posix' and os.geteuid() == 0,
+                         'FileGator storage ownership check requires root on Linux')
+    def test_uninstall_removes_only_isolated_filegator_storage(self):
+        account = manage.pwd.getpwnam('hestiaweb')
+        leaf = self.paths['FILEGATOR_TMP'] / ('a' * 64)
+        leaf.mkdir(mode=0o700)
+        os.chown(leaf, account.pw_uid, account.pw_gid)
+        item = leaf / 'upload-part'
+        item.write_bytes(b'temporary data')
+        os.chown(item, account.pw_uid, account.pw_gid)
+        manage.uninstall()
+        self.assertFalse(self.paths['FILEGATOR_TMP'].exists())
+        self.assertTrue((self.native / 'user.conf').exists())
+
+    @unittest.skipUnless(os.name == 'posix' and os.geteuid() == 0,
+                         'FileGator storage ownership check requires root on Linux')
+    def test_uninstall_refuses_filegator_storage_symlink(self):
+        account = manage.pwd.getpwnam('hestiaweb')
+        leaf = self.paths['FILEGATOR_TMP'] / ('b' * 64)
+        leaf.mkdir(mode=0o700)
+        os.chown(leaf, account.pw_uid, account.pw_gid)
+        (leaf / 'unmanaged').symlink_to(self.native / 'user.conf')
+        with self.assertRaisesRegex(RuntimeError, 'unexpected file manager storage'):
+            manage.uninstall()
+        self.assertTrue((self.native / 'user.conf').exists())
+        self.assertTrue(self.paths['FILEGATOR_TMP'].exists())
 
     def test_refuses_unexpected_state_file(self):
         foreign = self.paths['STATE'] / 'foreign-data'
@@ -250,6 +280,41 @@ class UninstallTests(unittest.TestCase):
                 self.assertFalse((self.paths['ROUTE'] / name).exists(), name)
         self.assertEqual([path for path in self.paths['RELEASES'].iterdir() if path.is_dir()], [old])
 
+    @unittest.skipUnless(os.name == 'posix' and os.geteuid() == 0,
+                         'Linux installer and symlink boundary required')
+    def test_upgrade_retires_old_file_manager_assets(self):
+        hestia = self.paths['HESTIA']
+        for name in ('web/inc/main.php', 'web/templates/includes/js.php', 'bin/v-add-user'):
+            path = hestia / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text('fixture\n')
+        old = self.paths['RELEASES'] / 'release-old'
+        (old / 'panel').mkdir(parents=True)
+        (old / '.addon-owner').write_text(manage.ID + '\n')
+        (old / 'panel/menu.js').write_text('// Managed by ' + manage.ID + '\n')
+        for name in manage.RETIRED_ASSETS:
+            (old / 'panel' / name).write_text('legacy ' + name + '\n')
+            (self.paths['ROUTE'] / name).write_text(
+                '// Managed by ' + manage.ID + '\nlegacy ' + name + '\n')
+        self.paths['ACTIVE'].symlink_to(old, target_is_directory=True)
+        self.paths['COMMAND'].write_text(manage.command_text())
+        self.paths['SUDOERS'].write_text(manage.sudo_text())
+        (self.paths['ROUTE'] / 'index.php').write_text(manage.route_text(old))
+
+        def fake_run(args, *unused, **kwargs):
+            return subprocess.CompletedProcess(args, 0, stdout='', stderr='')
+
+        with patch.object(manage.pwd, 'getpwnam',
+                          return_value=types.SimpleNamespace(pw_name='hestiaweb')):
+            with patch.object(manage.subprocess, 'run', side_effect=fake_run):
+                with patch.object(manage, 'invalidate_panel_route'):
+                    manage.install()
+        manage.check_installation()
+        for name in manage.RETIRED_ASSETS:
+            self.assertFalse((self.paths['ROUTE'] / name).exists(), name)
+        manage.uninstall()
+        self.assertTrue((self.native / 'user.conf').exists())
+
     def prepare_fresh_install_failure(self):
         hestia = self.paths['HESTIA']
         for name in ('web/inc/main.php', 'web/templates/includes/js.php', 'bin/v-add-user'):
@@ -258,7 +323,7 @@ class UninstallTests(unittest.TestCase):
             path.write_text('fixture\n')
         for name in ('MENU', 'COMMAND', 'SUDOERS'):
             self.paths[name].unlink()
-        for name in ('ROUTE', 'RELEASES', 'STATE'):
+        for name in ('ROUTE', 'RELEASES', 'STATE', 'FILEGATOR_TMP'):
             shutil.rmtree(self.paths[name])
 
     @unittest.skipUnless(os.name == 'posix' and os.geteuid() == 0,
@@ -276,7 +341,8 @@ class UninstallTests(unittest.TestCase):
             with patch.object(manage.subprocess, 'run', side_effect=fake_run):
                 with self.assertRaises(subprocess.CalledProcessError):
                     manage.install()
-        for name in ('ACTIVE', 'RELEASES', 'ROUTE', 'MENU', 'COMMAND', 'SUDOERS', 'STATE'):
+        for name in ('ACTIVE', 'RELEASES', 'ROUTE', 'MENU', 'COMMAND', 'SUDOERS', 'STATE',
+                     'FILEGATOR_TMP'):
             self.assertFalse(self.paths[name].exists() or self.paths[name].is_symlink(), name)
         self.assertTrue((self.native / 'user.conf').exists())
 
