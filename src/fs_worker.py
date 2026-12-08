@@ -76,6 +76,13 @@ def regular(fd, name):
     return info
 
 
+def require_deletable_parent(fd):
+    # A recursive delete must not empty a tree before a final rmdir fails
+    # because the customer cannot write to its parent (e.g. Hestia's home).
+    if not os.access('.', os.W_OK | os.X_OK, dir_fd=fd, effective_ids=True):
+        raise Refused('The customer cannot delete items from this folder.')
+
+
 def download_range(value, size):
     if value is None:
         return 0, size
@@ -332,6 +339,8 @@ def batch_check(home_fd, paths, destination, action):
             if targets[:len(parts)] == parts:
                 raise Refused('Destination folder cannot be inside a selected item.')
     with directory(home_fd, source_parts[0][:-1]) as source_dir:
+        if action == 'fs-batch-delete':
+            require_deletable_parent(source_dir)
         items = []
         for parts in source_parts:
             info = os.stat(parts[-1], dir_fd=source_dir, follow_symlinks=False)
@@ -775,6 +784,7 @@ def operate(request):
                                               (stat.S_ISDIR(info.st_mode) != (expected_kind == 'directory')) or
                                               (expected_kind == 'file' and not stat.S_ISREG(info.st_mode))):
                 raise Refused('Selected file type changed.')
+            require_deletable_parent(fd)
             if stat.S_ISDIR(info.st_mode):
                 if action == 'fs-delete-tree':
                     with directory(fd, [name]) as target:

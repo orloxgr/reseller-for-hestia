@@ -4,10 +4,32 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
 
 
 @unittest.skipUnless(os.name == 'posix' and hasattr(os, 'O_PATH'), 'Linux file descriptors required')
 class FileTreeTests(unittest.TestCase):
+    def test_read_only_parent_refuses_before_recursive_delete(self):
+        from src import fs_worker
+
+        with tempfile.TemporaryDirectory() as home:
+            root = Path(home)
+            (root / 'contents').mkdir()
+            (root / 'contents/keep.txt').write_text('keep', encoding='utf-8')
+            home_fd = os.open(home, os.O_PATH | os.O_DIRECTORY)
+            try:
+                with mock.patch.object(fs_worker.os, 'access', return_value=False):
+                    with self.assertRaisesRegex(fs_worker.Refused, 'cannot delete'):
+                        fs_worker.operate(dict(home_fd=home_fd, action='fs-delete-tree',
+                                               path='contents', confirm='contents'))
+                    with self.assertRaisesRegex(fs_worker.Refused, 'cannot delete'):
+                        fs_worker.operate(dict(home_fd=home_fd, action='fs-batch-delete',
+                                               paths=['contents'], destination='',
+                                               confirm='DELETE SELECTED', job_id='a' * 32))
+                self.assertEqual((root / 'contents/keep.txt').read_text(encoding='utf-8'), 'keep')
+            finally:
+                os.close(home_fd)
+
     def test_nested_copy_and_confirmed_delete(self):
         from src import fs_worker
 
