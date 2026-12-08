@@ -1,6 +1,7 @@
 """The uninstall boundary must never delete native customer accounts."""
 
 import importlib.util
+import json
 import os
 from pathlib import Path
 import shutil
@@ -104,6 +105,60 @@ class UninstallTests(unittest.TestCase):
         self.assertFalse(self.paths['ROUTE'].exists())
         self.assertTrue((self.native / 'user.conf').exists())
 
+    @unittest.skipUnless(os.name == 'posix', 'Installed release symlink required')
+    def test_upgrade_and_uninstall_refuse_modified_managed_content(self):
+        release = self.paths['RELEASES'] / 'release-current'
+        (release / 'panel').mkdir(parents=True)
+        (release / manage.MARKER).write_text(manage.ID + '\n')
+        menu = '// Managed by ' + manage.ID + '\nmenu\n'
+        (release / 'panel/menu.js').write_text(menu)
+        self.paths['ACTIVE'].symlink_to(release, target_is_directory=True)
+        self.paths['MENU'].write_text(menu)
+        self.paths['COMMAND'].write_text(manage.command_text())
+        self.paths['SUDOERS'].write_text(manage.sudo_text())
+        (self.paths['ROUTE'] / 'index.php').write_text(manage.route_text(release))
+        for name in manage.ASSETS:
+            (release / 'panel' / name).write_text('asset ' + name + '\n')
+            (self.paths['ROUTE'] / name).write_text(
+                '// Managed by ' + manage.ID + '\nasset ' + name + '\n')
+        (release / manage.MARKER).write_text(manage.RELEASE_MARKER_TEXT)
+        (release / manage.RELEASE_MANIFEST).write_text(
+            json.dumps(manage.release_inventory(release)) + '\n')
+
+        managed = [self.paths['MENU'], self.paths['COMMAND'], self.paths['SUDOERS'],
+                   self.paths['ROUTE'] / 'index.php',
+                   *(self.paths['ROUTE'] / name for name in manage.ASSETS)]
+        for path in managed:
+            with self.subTest(path=path.name):
+                original = path.read_text()
+                path.write_text(original + 'foreign change\n')
+                with self.assertRaisesRegex(RuntimeError, 'Refusing unmanaged file'):
+                    manage.install()
+                with self.assertRaisesRegex(RuntimeError, 'Refusing unmanaged file'):
+                    manage.uninstall()
+                self.assertEqual(path.read_text(), original + 'foreign change\n')
+                self.assertTrue((self.native / 'user.conf').exists())
+                path.write_text(original)
+        source = release / 'panel/menu.js'
+        source.write_text(menu + 'foreign change\n')
+        with self.assertRaisesRegex(RuntimeError, 'Refusing changed addon release'):
+            manage.uninstall()
+        source.write_text(menu)
+        foreign = release / 'foreign.txt'
+        foreign.write_text('leave this file alone\n')
+        with self.assertRaisesRegex(RuntimeError, 'Refusing changed addon release'):
+            manage.install()
+        self.assertEqual(foreign.read_text(), 'leave this file alone\n')
+        foreign.unlink()
+        manifest = release / manage.RELEASE_MANIFEST
+        manifest_text = manifest.read_text()
+        manifest.unlink()
+        with self.assertRaisesRegex(RuntimeError, 'without manifest'):
+            manage.uninstall()
+        manifest.write_text(manifest_text)
+        manage.check_targets()
+        self.assertTrue(self.paths['STATE'].exists())
+
     @unittest.skipUnless(os.name == 'posix' and os.geteuid() == 0,
                          'Linux installer and symlink boundary required')
     def test_failed_upgrade_restores_previous_static_assets(self):
@@ -117,9 +172,12 @@ class UninstallTests(unittest.TestCase):
         (old / '.addon-owner').write_text(manage.ID + '\n')
         (old / 'panel/menu.js').write_text('// Managed by ' + manage.ID + '\n')
         self.paths['ACTIVE'].symlink_to(old, target_is_directory=True)
+        self.paths['COMMAND'].write_text(manage.command_text())
+        self.paths['SUDOERS'].write_text(manage.sudo_text())
         (self.paths['ROUTE'] / 'index.php').write_text(manage.route_text(old))
         original_route = (self.paths['ROUTE'] / 'index.php').read_text()
         old_asset = '// Managed by ' + manage.ID + '\nold upload script\n'
+        (old / 'panel/upload.js').write_text('old upload script\n')
         (self.paths['ROUTE'] / 'upload.js').write_text(old_asset)
 
         def fake_run(args, *unused, **kwargs):
@@ -204,6 +262,8 @@ class UninstallTests(unittest.TestCase):
         (old / '.addon-owner').write_text(manage.ID + '\n')
         (old / 'panel/menu.js').write_text('// Managed by ' + manage.ID + '\n')
         self.paths['ACTIVE'].symlink_to(old, target_is_directory=True)
+        self.paths['COMMAND'].write_text(manage.command_text())
+        self.paths['SUDOERS'].write_text(manage.sudo_text())
         (self.paths['ROUTE'] / 'index.php').write_text(manage.route_text(old))
         original_route = (self.paths['ROUTE'] / 'index.php').read_text()
 

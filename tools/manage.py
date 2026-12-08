@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+import hashlib
 import importlib.util
 import json
 import os
@@ -34,6 +35,8 @@ COMMAND = HESTIA / 'bin/v-reseller-hestia'
 SUDOERS = Path('/etc/sudoers.d/reseller-for-hestia')
 STATE = Path('/var/lib/reseller-for-hestia')
 MARKER = '.addon-owner'
+RELEASE_MANIFEST = '.addon-manifest.json'
+RELEASE_MARKER_TEXT = ID + '\nmanifest-v1\n'
 LOCK_NAME = '.operation-lock'
 ASSETS = ('upload.js', 'archive-jobs.js', 'database-exports.js', 'terminal.js',
           'native-tables.js')
@@ -42,36 +45,86 @@ ASSETS = ('upload.js', 'archive-jobs.js', 'database-exports.js', 'terminal.js',
 def owned_dir(path):
     marker = path / MARKER
     return (not path.is_symlink() and path.is_dir() and not marker.is_symlink()
-            and marker.is_file() and marker.read_text(encoding='utf-8').strip() == ID)
+            and marker.is_file() and marker.read_text(encoding='utf-8')
+            in (ID + '\n', RELEASE_MARKER_TEXT))
 
 
-def check_file(path, prefix):
+def release_inventory(release):
+    directories = []
+    files = {}
+    for root, dirs, names in os.walk(release, followlinks=False):
+        parent = Path(root)
+        for name in dirs:
+            path = parent / name
+            if path.is_symlink() or not path.is_dir():
+                raise RuntimeError(f'Refusing unexpected addon release entry: {path}')
+            directories.append(path.relative_to(release).as_posix())
+        for name in names:
+            path = parent / name
+            if path.name == RELEASE_MANIFEST and parent == release:
+                continue
+            if path.is_symlink() or not path.is_file():
+                raise RuntimeError(f'Refusing unexpected addon release entry: {path}')
+            files[path.relative_to(release).as_posix()] = hashlib.sha256(path.read_bytes()).hexdigest()
+    return {'directories': sorted(directories), 'files': dict(sorted(files.items()))}
+
+
+def check_release(release):
+    marker = (release / MARKER).read_text(encoding='utf-8')
+    if marker != RELEASE_MARKER_TEXT:
+        return  # Releases installed before manifest-v1 remain upgradeable.
+    manifest = release / RELEASE_MANIFEST
+    if manifest.is_symlink() or not manifest.is_file():
+        raise RuntimeError(f'Refusing addon release without manifest: {release}')
+    try:
+        expected = json.loads(manifest.read_text(encoding='utf-8'))
+    except (ValueError, UnicodeError) as exc:
+        raise RuntimeError(f'Refusing invalid addon release manifest: {release}') from exc
+    if expected != release_inventory(release):
+        raise RuntimeError(f'Refusing changed addon release: {release}')
+
+
+def check_file(path, prefix, expected=None):
     if path.is_symlink() or (path.exists() and
-                             (not path.is_file() or not path.read_text(encoding='utf-8').startswith(prefix))):
+                             (not path.is_file() or
+                              not (content := path.read_text(encoding='utf-8')).startswith(prefix) or
+                              (expected is not None and content != expected))):
         raise RuntimeError(f'Refusing unmanaged file: {path}')
 
 
 def check_targets():
+    release = None
     if ACTIVE.exists() or ACTIVE.is_symlink():
         if not ACTIVE.is_symlink():
             raise RuntimeError(f'Refusing unmanaged code path: {ACTIVE}')
         target = ACTIVE.resolve()
         if target.parent != RELEASES or not owned_dir(target):
             raise RuntimeError(f'Refusing unmanaged code pointer: {ACTIVE}')
+        release = target
     for path in (RELEASES, ROUTE, STATE):
         if path.exists() and not owned_dir(path):
             raise RuntimeError(f'Refusing unmanaged directory: {path}')
     if RELEASES.exists():
-        for release in RELEASES.iterdir():
-            if release.name != MARKER and not owned_dir(release):
-                raise RuntimeError(f'Refusing unmanaged addon release: {release}')
-    check_file(MENU, '// Managed by ' + ID + '\n')
-    check_file(COMMAND, '#!/bin/sh\n# Managed by ' + ID + '\n')
-    check_file(SUDOERS, '# Managed by ' + ID + '\n')
+        for candidate in RELEASES.iterdir():
+            if candidate.name != MARKER and not owned_dir(candidate):
+                raise RuntimeError(f'Refusing unmanaged addon release: {candidate}')
+            if candidate.name != MARKER:
+                check_release(candidate)
+    check_file(MENU, '// Managed by ' + ID + '\n',
+               (release / 'panel/menu.js').read_text(encoding='utf-8') if release else None)
+    check_file(COMMAND, '#!/bin/sh\n# Managed by ' + ID + '\n',
+               command_text() if release else None)
+    check_file(SUDOERS, '# Managed by ' + ID + '\n',
+               sudo_text() if release else None)
     if ROUTE.exists():
-        check_file(ROUTE / 'index.php', '<?php\n// Managed by ' + ID + '\n')
+        check_file(ROUTE / 'index.php', '<?php\n// Managed by ' + ID + '\n',
+                   route_text(release) if release else None)
         for name in ASSETS:
-            check_file(ROUTE / name, '// Managed by ' + ID + '\n')
+            path = ROUTE / name
+            expected = ('// Managed by ' + ID + '\n' +
+                        (release / 'panel' / name).read_text(encoding='utf-8')
+                        if release and path.exists() else None)
+            check_file(path, '// Managed by ' + ID + '\n', expected)
         unexpected = {item.name for item in ROUTE.iterdir()} - {MARKER, 'index.php', *ASSETS}
         if unexpected:
             raise RuntimeError(f'Refusing unexpected file in addon route: {ROUTE}')
@@ -91,6 +144,15 @@ def route_text(release):
     # A unique, concrete path avoids PHP-FPM realpath/opcache entries left by
     # the previous target of the active symlink during addon upgrades.
     return '<?php\n// Managed by ' + ID + '\nrequire ' + repr(str(release / 'panel/index.php')) + ';\n'
+
+
+def command_text():
+    return ('#!/bin/sh\n# Managed by ' + ID + '\nexec /usr/bin/python3 -I ' +
+            str(ACTIVE / 'src/reseller.py') + ' "$@"\n')
+
+
+def sudo_text():
+    return '# Managed by ' + ID + '\nhestiaweb ALL=(root) NOPASSWD: ' + str(COMMAND) + '\n'
 
 
 def invalidate_panel_route():
@@ -200,7 +262,12 @@ def cleanup_archive_staging():
         return
     spec = importlib.util.spec_from_file_location('reseller_cleanup', ACTIVE / 'src/reseller.py')
     module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    bytecode_was_disabled = sys.dont_write_bytecode
+    try:
+        sys.dont_write_bytecode = True
+        spec.loader.exec_module(module)
+    finally:
+        sys.dont_write_bytecode = bytecode_was_disabled
     service = module.Service(hestia=HESTIA, state=STATE)
     service.connect()
     try:
@@ -283,7 +350,7 @@ def _install_locked():
         shutil.copy2(SOURCE / 'addon.json', release / 'addon.json')
         for name in ('LICENSE', 'README.md'):
             shutil.copy2(SOURCE / name, release / name)
-        (release / MARKER).write_text(ID + '\n', encoding='utf-8')
+        (release / MARKER).write_text(RELEASE_MARKER_TEXT, encoding='utf-8')
         for root, dirs, files in os.walk(release):
             Path(root).chmod(0o755)
             for name in files:
@@ -297,6 +364,9 @@ def _install_locked():
         subprocess.run(['/usr/bin/python3', '-m', 'py_compile', str(release / 'src/reseller.py')],
                        check=True, timeout=30)
         shutil.rmtree(release / 'src/__pycache__', ignore_errors=True)
+        (release / RELEASE_MANIFEST).write_text(
+            json.dumps(release_inventory(release), sort_keys=True, separators=(',', ':')) + '\n',
+            encoding='utf-8')
         # A complete release becomes active in one pointer switch.
         link = ACTIVE.with_name('.reseller-for-hestia-' + secrets.token_hex(5))
         link.symlink_to(release, target_is_directory=True)
@@ -309,15 +379,13 @@ def _install_locked():
             write(ROUTE / name,
                   '// Managed by ' + ID + '\n' + (release / 'panel' / name).read_text(encoding='utf-8'),
                   0o644)
-        write(COMMAND, '#!/bin/sh\n# Managed by ' + ID + '\nexec /usr/bin/python3 -I ' +
-              str(ACTIVE / 'src/reseller.py') + ' "$@"\n', 0o755)
+        write(COMMAND, command_text(), 0o755)
         write(MENU, (release / 'panel/menu.js').read_text(encoding='utf-8'), 0o644)
         cleanup_archive_staging()
         cleanup_database_export_staging()
-        sudo_text = '# Managed by ' + ID + '\nhestiaweb ALL=(root) NOPASSWD: ' + str(COMMAND) + '\n'
         temporary = SUDOERS.with_name('.' + SUDOERS.name + '.' + secrets.token_hex(5))
         try:
-            temporary.write_text(sudo_text, encoding='utf-8')
+            temporary.write_text(sudo_text(), encoding='utf-8')
             temporary.chmod(0o440)
             subprocess.run(['/usr/sbin/visudo', '-c', '-f', str(temporary)],
                            check=True, capture_output=True, text=True, timeout=30)

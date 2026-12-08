@@ -25,7 +25,7 @@ Requires a local HestiaCP installation, Python 3, Git and root access. Tested wi
 bash -o pipefail -c 'curl -fsSL https://raw.githubusercontent.com/orloxgr/reseller-for-hestia/main/tools/bootstrap.sh | sudo sh -s -- install'
 ```
 
-The installer checks out the public repository in a temporary directory, installs the addon, and removes that checkout. Review the script at the same URL before running it as root.
+The installer checks out the public repository in a temporary directory, installs the addon, and removes that checkout. Review the script at the same URL before running it as root. Upgrade and uninstall refuse changed addon-managed files; new releases also carry an inventory of their code files so unrelated content is not overwritten or removed.
 
 Sign in to Hestia as an administrator, open **Reseller**, create a reseller and assign approved packages. The reseller then signs in with their own Hestia account and opens the same menu.
 
