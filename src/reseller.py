@@ -1741,6 +1741,16 @@ class Service:
             raise Refused('Invalid SMTP relay password.')
         return host, port, relay_user, relay_password
 
+    def _mail_account_entries(self, value, pattern, label):
+        if not isinstance(value, str) or len(value) > 4096:
+            raise Refused(f'Invalid {label} list.')
+        entries = re.split(r'[\s,]+', value.strip()) if value.strip() else []
+        if len(entries) > 100 or any(not pattern.fullmatch(entry) for entry in entries):
+            raise Refused(f'Invalid {label} list.')
+        if len({entry.casefold() for entry in entries}) != len(entries):
+            raise Refused(f'Duplicate {label}.')
+        return entries
+
     def _mail_dns_records(self, username, domain, mail):
         ips = self._json_cli('v-list-user-ips', username)
         address = None
@@ -3146,8 +3156,50 @@ class Service:
             self._resource(username, 'mail', domain)
             account = self._field(request, 'account', LOCAL)
             if operation == 'add':
-                self._run_with_password('v-add-mail-account', username, domain, account,
-                                        password=self._password(request))
+                password = self._password(request)
+                quota = request.get('quota', '')
+                if not isinstance(quota, str) or not re.fullmatch(r'(?:|unlimited|[0-9]{1,8})', quota):
+                    raise Refused('Invalid mailbox quota.')
+                quota = quota or 'unlimited'
+                aliases = self._mail_account_entries(request.get('aliases', ''), LOCAL, 'alias')
+                forwards = self._mail_account_entries(
+                    request.get('forwards', ''),
+                    re.compile(r'[A-Za-z0-9._+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,63}'),
+                    'forwarding address')
+                if any(not LOCAL.fullmatch(forward.partition('@')[0]) or
+                       not DOMAIN.fullmatch(forward.rpartition('@')[2].lower())
+                       for forward in forwards):
+                    raise Refused('Invalid forwarding address list.')
+                discard = identifier(request.get('discard_all', 'no'),
+                                     re.compile(r'^(?:yes|no)$'), 'discard selection') == 'yes'
+                forward_only = identifier(request.get('forward_only', 'no'),
+                                          re.compile(r'^(?:yes|no)$'), 'forward-only selection') == 'yes'
+                if account.casefold() in {alias.casefold() for alias in aliases}:
+                    raise Refused('A mailbox cannot be its own alias.')
+                if discard and (forwards or forward_only):
+                    raise Refused('Discard-all cannot be combined with forwarding.')
+                if forward_only and not forwards:
+                    raise Refused('Forward-only requires a forwarding address.')
+                secret = self._secret(password)
+                try:
+                    self.runner('v-add-mail-account', username, domain, account, secret, quota)
+                finally:
+                    Path(secret).unlink(missing_ok=True)
+                try:
+                    for alias in aliases:
+                        self.runner('v-add-mail-account-alias', username, domain, account, alias)
+                    if discard:
+                        self.runner('v-add-mail-account-forward', username, domain, account,
+                                    ':blackhole:')
+                    else:
+                        for forward in forwards:
+                            self.runner('v-add-mail-account-forward', username, domain, account,
+                                        forward)
+                        if forward_only:
+                            self.runner('v-add-mail-account-fwd-only', username, domain, account)
+                except Exception as exc:
+                    raise Refused('MAIL account was created, but an optional setting failed. '
+                                  'Review the account before retrying.') from exc
             elif operation in ('delete', 'password', 'quota', 'suspend', 'unsuspend',
                                'alias-add', 'alias-delete', 'forward-add', 'forward-delete',
                                'forward-only-enable', 'forward-only-disable',

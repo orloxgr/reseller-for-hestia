@@ -1345,6 +1345,53 @@ class AuthorizationTests(unittest.TestCase):
         self.assertIn(('v-delete-mail-account-fwd-only', 'clientone', 'site.example', 'alice'),
                       self.commands)
 
+    def test_mailbox_creation_options_validate_before_add_and_report_partial_failure(self):
+        fail_alias = {'value': False}
+        secret = Path(self.temporary.name) / 'mail-secret'
+        def runner(*args):
+            self.commands.append(args)
+            if args[0] == 'v-list-mail-domains':
+                return json.dumps({'site.example': {}})
+            if args[0] == 'v-add-mail-account-alias' and fail_alias['value']:
+                raise reseller.Refused('native alias failure')
+            return ''
+        self.service.runner = runner
+        base = dict(customer='clientone', kind='mail-accounts', operation='add',
+                    domain='site.example', account='alice', password='mail-secret-123')
+        for invalid in ({'quota': '-1'}, {'aliases': 'bad;alias'},
+                        {'aliases': 'alice'}, {'forwards': 'bad address'},
+                        {'forwards': 'x@bad..com'},
+                        {'forwards': 'a' * 65 + '@example.net'},
+                        {'forwards': 'x@example.net, X@example.net'},
+                        {'discard_all': 'yes', 'forwards': 'x@example.net'},
+                        {'forward_only': 'yes'}, {'forward_only': 'maybe'}):
+            with self.subTest(invalid=invalid), self.assertRaises(reseller.Refused):
+                self.request('resellerone', 'resource-change', **(base | invalid))
+        with self.assertRaises(reseller.Refused):
+            self.request('resellertwo', 'resource-change', **base)
+        self.assertFalse(any(args[0] == 'v-add-mail-account' for args in self.commands))
+        options = dict(quota='500', aliases='sales, contact',
+                       forwards='owner@example.net\nother@example.org', forward_only='yes')
+        secret.write_text('mail-secret-123\n')
+        with mock.patch.object(self.service, '_secret', return_value=str(secret)):
+            self.request('resellerone', 'resource-change', **(base | options))
+        self.assertFalse(secret.exists())
+        mutations = [args for args in self.commands if args[0].startswith('v-add-mail-account')]
+        self.assertEqual(mutations, [
+            ('v-add-mail-account', 'clientone', 'site.example', 'alice', str(secret), '500'),
+            ('v-add-mail-account-alias', 'clientone', 'site.example', 'alice', 'sales'),
+            ('v-add-mail-account-alias', 'clientone', 'site.example', 'alice', 'contact'),
+            ('v-add-mail-account-forward', 'clientone', 'site.example', 'alice', 'owner@example.net'),
+            ('v-add-mail-account-forward', 'clientone', 'site.example', 'alice', 'other@example.org'),
+            ('v-add-mail-account-fwd-only', 'clientone', 'site.example', 'alice'),
+        ])
+        fail_alias['value'] = True
+        secret.write_text('mail-secret-123\n')
+        with mock.patch.object(self.service, '_secret', return_value=str(secret)):
+            with self.assertRaisesRegex(reseller.Refused, 'MAIL account was created'):
+                self.request('resellerone', 'resource-change', **(base | {'aliases': 'sales'}))
+        self.assertFalse(secret.exists())
+
     def test_dns_record_types_and_suspension_require_membership(self):
         state = {'suspended': 'no'}
         def runner(*args):

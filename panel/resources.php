@@ -171,7 +171,19 @@ $addMode = ($_GET['add'] ?? '') === '1';
 <details><summary>SMTP relay (optional)</summary><input type="hidden" name="relay_enabled" value="no"><label class="form-label"><input type="checkbox" name="relay_enabled" value="yes"> Enable SMTP relay</label><label class="form-label">Host<input class="form-control" name="relay_host"></label><label class="form-label">Port<input class="form-control" name="relay_port" type="number" min="1" max="65535" value="587"></label><label class="form-label">Username (optional)<input class="form-control" name="relay_user"></label><label class="form-label">Password (optional)<input class="form-control" name="relay_password" type="password" autocomplete="new-password"></label></details>
 <?php endif; ?>
 <?php if ($view === 'dns-records'): ?><input type="hidden" name="domain" value="<?= $escape($domain) ?>"><label class="form-label">Name<input class="form-control" name="record" required></label><label class="form-label">Type<select class="form-select" name="record_type"><?php foreach ($dnsRecordTypes as $type): ?><option><?= $type ?></option><?php endforeach; ?></select></label><label class="form-label">Value<input class="form-control" name="value" required></label><label class="form-label">Priority<input class="form-control" name="priority" type="number" min="0" max="65535" value="0" required></label><label class="form-label">TTL in seconds (blank uses zone default)<input class="form-control" name="ttl" type="number" min="1" max="99999999"></label><p class="muted">For SRV, enter weight port target in Value (for example: 5 5060 sip.example.com) and set priority separately.</p><?php endif; ?>
-<?php if ($view === 'mail-accounts'): ?><input type="hidden" name="domain" value="<?= $escape($domain) ?>"><label class="form-label">Mailbox<input class="form-control" name="account" required></label><label class="form-label">Password<input class="form-control" name="password" type="password" minlength="12" required autocomplete="new-password"></label><label class="form-label">Email credentials to (optional)<input class="form-control" name="credential_email" type="email" maxlength="254" autocomplete="off"></label><p class="muted">The email contains the password in plain text.</p><?php endif; ?>
+<?php if ($view === 'mail-accounts'): ?>
+<input type="hidden" name="domain" value="<?= $escape($domain) ?>">
+<label class="form-label">Mailbox<input class="form-control" name="account" required></label>
+<label class="form-label">Password<input class="form-control" name="password" type="password" minlength="12" required autocomplete="new-password"></label>
+<details><summary>Mailbox options</summary>
+<label class="form-label">Quota in MB (blank means unlimited)<input class="form-control" name="quota" type="number" min="0" max="99999999"></label>
+<label class="form-label">Aliases<textarea class="form-control" name="aliases" rows="3" maxlength="4096" placeholder="sales, contact"></textarea></label>
+<label class="form-label">Forward to<textarea class="form-control" name="forwards" rows="3" maxlength="4096" placeholder="person@example.com"></textarea></label>
+<label class="form-label"><input type="checkbox" name="discard_all" value="yes"> Discard all mail</label>
+<label class="form-label"><input type="checkbox" name="forward_only" value="yes"> Do not store forwarded mail</label>
+<p class="muted">Separate aliases and forwarding addresses with commas, spaces or new lines. Discard-all cannot be combined with forwarding; forward-only requires an address.</p>
+</details>
+<label class="form-label">Email credentials to (optional)<input class="form-control" name="credential_email" type="email" maxlength="254" autocomplete="off"></label><p class="muted">The email contains the password in plain text.</p><?php endif; ?>
 <button class="button" <?= $readOnly ? 'disabled' : '' ?>><?= $view === 'backup' ? 'Schedule backup' : 'Add' ?></button></form>
 <?php endif; ?></div></section>
 <?php endif; ?>
