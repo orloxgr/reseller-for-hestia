@@ -774,6 +774,35 @@ class AuthorizationTests(unittest.TestCase):
         result = self.request('resellerone', 'cron-list', customer='clientone')
         self.assertEqual(result['jobs']['1']['CMD'], "printf '\\n' > proof")
 
+    def test_cron_list_filters_native_fields_and_rejects_malformed_rows(self):
+        jobs = {'1': {'MIN': '*', 'HOUR': '*', 'DAY': '*', 'MONTH': '*',
+                      'WDAY': '*', 'CMD': '/usr/bin/true', 'SUSPENDED': 'no',
+                      'PRIVATE': 'must not reach the panel'}}
+
+        def runner(*args):
+            self.commands.append(args)
+            if args[0] == 'v-list-user':
+                return json.dumps({'clientone': {'CRON_REPORTS': 'no'}})
+            if args[0] == 'v-list-cron-jobs':
+                return json.dumps(jobs)
+            return ''
+
+        self.service.runner = runner
+        with self.assertRaises(reseller.Refused):
+            self.request('resellerone', 'cron-list', customer='clienttwo')
+        self.assertEqual(self.commands, [])
+        result = self.request('resellerone', 'cron-list', customer='clientone')
+        self.assertEqual(result['jobs']['1']['CMD'], '/usr/bin/true')
+        self.assertNotIn('PRIVATE', result['jobs']['1'])
+        for invalid in ({'all': {'CMD': '/usr/bin/true'}},
+                        {'1': []}, {'1': {'CMD': ['not a string']}},
+                        {'1': {'CMD': 'x' * 8193}}):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(
+                    reseller.Refused, 'Unexpected Hestia cron response'):
+                jobs.clear()
+                jobs.update(invalid)
+                self.request('resellerone', 'cron-list', customer='clientone')
+
     def test_customer_panel_preferences_use_hestia_options(self):
         def runner(*args):
             self.commands.append(args)

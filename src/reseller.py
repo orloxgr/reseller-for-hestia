@@ -4594,13 +4594,23 @@ class Service:
                     jobs = json.loads(raw)
                 except (TypeError, ValueError) as exc:
                     raise Refused('Could not read Hestia cron jobs.') from exc
-                if not isinstance(jobs, dict):
+                if not isinstance(jobs, dict) or len(jobs) > 10000:
                     raise Refused('Unexpected Hestia cron response.')
                 commands = self.cron_commands(username)
+                visible = {}
                 for job_id, item in jobs.items():
-                    if job_id in commands and isinstance(item, dict):
-                        item['CMD'] = commands[job_id]
-                return dict(customer=username, jobs=jobs,
+                    if (not isinstance(job_id, str) or
+                            not re.fullmatch(r'[1-9][0-9]{0,8}', job_id) or
+                            not isinstance(item, dict)):
+                        raise Refused('Unexpected Hestia cron response.')
+                    fields = {}
+                    for field in ('MIN', 'HOUR', 'DAY', 'MONTH', 'WDAY', 'CMD', 'SUSPENDED'):
+                        value = commands[job_id] if field == 'CMD' and job_id in commands else item.get(field, '')
+                        if not isinstance(value, str) or len(value) > 8192:
+                            raise Refused('Unexpected Hestia cron response.')
+                        fields[field] = value
+                    visible[job_id] = fields
+                return dict(customer=username, jobs=visible,
                             notifications_enabled=user_data['CRON_REPORTS'] == 'yes')
             if action in ('cron-notifications-enable', 'cron-notifications-disable'):
                 desired = 'yes' if action == 'cron-notifications-enable' else 'no'
