@@ -121,23 +121,35 @@ class AuthorizationTests(unittest.TestCase):
                                        customer='clienttwo', path='private.txt'))
 
     def test_aggregate_resources_only_reads_owned_customers(self):
+        self.accounts['clientthree'] = ('client-3', {'ROLE': 'user', 'PACKAGE': 'basic',
+                                                    'SUSPENDED': 'no'})
+        self.service.db.execute('INSERT INTO customers VALUES (?,?,?)',
+                                ('clientthree', 'resellerone', 'client-3'))
         calls = []
         def native_resources(username, kind):
             calls.append((username, kind))
-            return {'owned.example': {'IP': '192.0.2.1', 'SSL': 'yes'}}
+            if username == 'clientone':
+                return {'site-%02d.example' % index: {'IP': '192.0.2.1', 'SSL': 'yes'}
+                        for index in range(51)}
+            if username == 'clientthree':
+                return {'second.example': {'IP': '192.0.2.2', 'SSL': 'no'}}
+            self.fail('Foreign customer resources were requested')
         with mock.patch.object(self.service, 'services', return_value={'web': True}), \
              mock.patch.object(self.service, '_resource', side_effect=native_resources):
-            result = self.request('resellerone', 'resource-list-all', kind='web')
-            self.assertEqual([(row['customer'], row['name']) for row in result['rows']],
-                             [('clientone', 'owned.example')])
-            self.assertEqual(calls, [('clientone', 'web')])
+            first = self.request('resellerone', 'resource-list-all', kind='web')
+            last = self.request('resellerone', 'resource-list-all', kind='web', page=1)
+            self.assertEqual((first['total'], len(first['rows']), last['total'], len(last['rows'])),
+                             (52, 50, 52, 2))
+            self.assertEqual([(row['customer'], row['name']) for row in last['rows']],
+                             [('clientone', 'site-50.example'), ('clientthree', 'second.example')])
+            self.assertEqual(calls, [('clientone', 'web'), ('clientthree', 'web')] * 2)
             with self.assertRaises(reseller.Refused):
                 self.request('admin', 'resource-list-all', kind='web')
             with self.assertRaises(reseller.Refused):
                 self.request('resellerone', 'resource-list-all', kind='account')
             with self.assertRaises(reseller.Refused):
                 self.request('resellerone', 'resource-list-all', kind='web', page=-1)
-            self.assertEqual(calls, [('clientone', 'web')])
+            self.assertEqual(calls, [('clientone', 'web'), ('clientthree', 'web')] * 2)
 
     def test_incremental_snapshots_follow_admin_policy_and_customer_ownership(self):
         key = self.service.hestia / 'data/users/clientone/restic.conf'
