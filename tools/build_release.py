@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / 'dist'
 TOP_LEVEL = ('addon.json', 'LICENSE', 'README.md')
 DIRECTORIES = {'src': ('.py', '.php'), 'panel': ('.php', '.js'),
-               'tools': ('.py',), 'tests': ('.py',)}
+               'tools': ('.py', '.sh'), 'tests': ('.py',)}
 
 
 def files():

@@ -17,26 +17,26 @@ The addon checks customer ownership and package policy on each privileged reques
 
 ## Install
 
-Requires a local HestiaCP installation, Python 3 and root access. Tested with HestiaCP 1.10.9 and 1.10.10. On a test server:
+Requires a local HestiaCP installation, Python 3, Git and root access. Tested with HestiaCP 1.10.9 and 1.10.10. On a test server:
 
 ```sh
-sudo git clone https://github.com/orloxgr/reseller-for-hestia.git /usr/local/src/reseller-for-hestia
-sudo python3 /usr/local/src/reseller-for-hestia/tools/manage.py install
+bash -o pipefail -c 'curl -fsSL https://raw.githubusercontent.com/orloxgr/reseller-for-hestia/main/tools/bootstrap.sh | sudo sh -s -- install'
 ```
+
+The installer checks out the public repository in a temporary directory, installs the addon, and removes that checkout. Review the script at the same URL before running it as root.
 
 Sign in to Hestia as an administrator, open **Reseller**, create a reseller and assign approved packages. The reseller then signs in with their own Hestia account and opens the same menu.
 
 ## Upgrade
 
 ```sh
-sudo git -C /usr/local/src/reseller-for-hestia pull --ff-only
-sudo python3 /usr/local/src/reseller-for-hestia/tools/manage.py install
+bash -o pipefail -c 'curl -fsSL https://raw.githubusercontent.com/orloxgr/reseller-for-hestia/main/tools/bootstrap.sh | sudo sh -s -- upgrade'
 ```
 
 ## Uninstall
 
 ```sh
-sudo python3 /usr/local/src/reseller-for-hestia/tools/manage.py uninstall
+sudo python3 /opt/reseller-for-hestia/tools/manage.py uninstall
 ```
 
 Uninstall removes the addon code, route, assets, menu entry, sudo rule and state. Native Hestia accounts and their content remain. Finish active file or database jobs and close Web Terminal sessions first. Recover any interrupted WEB IP or DKIM selector change from the reseller dashboard before uninstalling.

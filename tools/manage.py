@@ -277,6 +277,8 @@ def _install_locked():
         for directory in ('src', 'panel'):
             shutil.copytree(SOURCE / directory, release / directory,
                             ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
+        (release / 'tools').mkdir()
+        shutil.copy2(SOURCE / 'tools/manage.py', release / 'tools/manage.py')
         shutil.copy2(SOURCE / 'addon.json', release / 'addon.json')
         (release / MARKER).write_text(ID + '\n', encoding='utf-8')
         for root, dirs, files in os.walk(release):
