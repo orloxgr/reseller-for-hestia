@@ -500,6 +500,19 @@ foreach (($state['customers'] ?? []) as $customer) {
     }
 }
 $view = is_string($_GET['view'] ?? null) ? $_GET['view'] : 'web';
+$activeTab = $view;
+foreach ([
+    'web' => ['web-domain', 'web-logs', 'quick-apps', 'quick-app'],
+    'dns' => ['dns-domain', 'dns-records'],
+    'mail' => ['mail-domain', 'mail-dns', 'mail-accounts'],
+    'backup' => ['backup-detail', 'backup-exclusions', 'backup-incremental',
+                 'backup-incremental-detail', 'backup-incremental-files'],
+] as $tab => $subviews) {
+    if (in_array($view, $subviews, true)) {
+        $activeTab = $tab;
+        break;
+    }
+}
 $domain = is_string($_GET['domain'] ?? null) ? $_GET['domain'] : '';
 $backupName = is_string($_GET['backup'] ?? null) ? $_GET['backup'] : '';
 $snapshotName = is_string($_GET['snapshot'] ?? null) ? $_GET['snapshot'] : '';
@@ -574,6 +587,7 @@ if ($role === 'reseller' && $selectedCustomer !== '') {
 .reseller-main{max-width:1024px;margin:2rem auto;padding:0 1rem 3rem}.reseller-main h1{margin:0 0 1.5rem;color:var(--color-text-heading,#444);font-size:1.7rem}.reseller-main h2{margin:0 0 1rem;color:var(--color-text-heading,#444);font-size:1.25rem}
 .reseller-main section{background:var(--rp-surface);border:1px solid var(--rp-border);border-radius:var(--border-radius-base,4px);box-shadow:0 1px 4px #0002;padding:1.25rem;margin:1.25rem 0;min-width:0;overflow-x:auto}
 .reseller-main form{display:flex;flex-wrap:wrap;gap:.65rem;align-items:end;margin:.6rem 0}.reseller-main label{display:flex;flex-direction:column;gap:.3rem;font-size:.9rem;min-width:0}
+.reseller-main label:has(> input[type="checkbox"]),.reseller-main label:has(> input[type="radio"]){flex-direction:row;align-items:center;align-self:center;gap:.45rem}.reseller-main label>input[type="checkbox"],.reseller-main label>input[type="radio"]{margin:0}
 .reseller-main .reseller-create-form{display:grid;grid-template-columns:repeat(4,minmax(0,1fr)) minmax(95px,.55fr) auto;align-items:end}.reseller-create-form label,.reseller-create-form input,.reseller-create-form select{width:100%}
 .reseller-main input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]),.reseller-main select,.reseller-main textarea{font:inherit;color:var(--color-text,#555);background:var(--rp-field);border:1px solid var(--rp-border);border-radius:var(--border-radius-base,4px);padding:.45rem .6rem;max-width:100%;box-sizing:border-box}
 .reseller-main input::placeholder,.reseller-main textarea::placeholder{color:var(--color-text,#777);opacity:.7}.reseller-main input:focus-visible,.reseller-main select:focus-visible,.reseller-main textarea:focus-visible,.reseller-main button:focus-visible,.reseller-main a:focus-visible{outline:2px solid var(--color-text-link,#326b9b);outline-offset:2px}
@@ -581,6 +595,7 @@ if ($role === 'reseller' && $selectedCustomer !== '') {
 .reseller-main table{width:100%;border-collapse:collapse}.reseller-main th,.reseller-main td{text-align:left;padding:.7rem;border-bottom:1px solid var(--rp-border);vertical-align:top}.reseller-main th{color:var(--color-text-heading,#444);font-weight:600}.reseller-main tbody tr:hover{background:color-mix(in srgb,var(--color-text,#777) 6%,transparent)}.reseller-main .actions{display:flex;flex-wrap:wrap;gap:.4rem;align-items:center}
 .reseller-main .notice{padding:.75rem 1rem;border-left:4px solid var(--alert-success-color,#5ea64c);background:color-mix(in srgb,var(--alert-success-color,#5ea64c) 12%,var(--color-background,#fff));border-radius:var(--border-radius-base,4px)}.reseller-main .notice.error{border-left-color:var(--alert-danger-color,#ec6c6c);background:color-mix(in srgb,var(--alert-danger-color,#ec6c6c) 12%,var(--color-background,#fff))}.reseller-main .muted{color:var(--color-text,#777)}.reseller-main details{margin:.5rem 0}.reseller-main summary{cursor:pointer}
 .reseller-tabs{display:flex;flex-wrap:wrap;gap:.35rem;border-bottom:1px solid var(--rp-border);padding-bottom:.5rem}.reseller-tabs a{display:inline-block;padding:.45rem .7rem;border-radius:var(--border-radius-base,4px);white-space:nowrap}.reseller-tabs a[aria-current="page"]{color:var(--color-text-link-hover,#c36);background:color-mix(in srgb,var(--color-text-link-hover,#c36) 12%,transparent);font-weight:600}
+.reseller-customer-header .reseller-back{display:inline-block;margin-bottom:.75rem}.reseller-customer-header h2{margin-bottom:1rem}
 @media(max-width:900px){.reseller-main .reseller-create-form{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:640px){.reseller-topbar-inner{gap:.65rem}.reseller-main{margin:1rem auto}.reseller-main section{padding:1rem}.reseller-main th,.reseller-main td{padding:.55rem}.reseller-tabs{flex-wrap:nowrap;overflow-x:auto}.reseller-main .reseller-create-form{grid-template-columns:1fr}}
 .terminal-screen{height:420px;background:#10151d;padding:.5rem;overflow:hidden}.terminal-screen .xterm{height:100%;position:relative;cursor:text;user-select:none}.terminal-screen .xterm-helpers{position:absolute;top:0;z-index:5}.terminal-screen .xterm-helper-textarea{position:absolute;left:-9999em;top:0;width:0;height:0;margin:0;padding:0;border:0;opacity:0;resize:none;overflow:hidden}.terminal-screen .xterm-viewport{position:absolute;inset:0;overflow-y:scroll;background:#10151d}.terminal-screen .xterm-screen{position:relative}.terminal-screen .xterm-screen canvas{position:absolute;top:0;left:0}.terminal-screen .xterm-char-measure-element{position:absolute;left:-9999em;top:0;visibility:hidden}.terminal-screen .xterm-accessibility:not(.debug),.terminal-screen .xterm-message{position:absolute;inset:0;z-index:10;color:transparent;pointer-events:none}.terminal-screen .live-region{position:absolute;left:-9999px;width:1px;height:1px;overflow:hidden}
@@ -646,6 +661,7 @@ if ($role === 'reseller' && $selectedCustomer !== '') {
 </td></tr><?php endforeach; ?></tbody></table></section>
 <?php endif; ?>
 <?php else: ?>
+<?php if ($selectedCustomer === ''): ?>
 <section><h2>Create customer</h2><p class="muted">Allowed packages: <?= $escape(implode(', ', $allowed)) ?></p>
 <form class="reseller-create-form" method="post"><input type="hidden" name="token" value="<?= $escape($token) ?>"><input type="hidden" name="action" value="create-customer">
 <label>Username<input name="customer" required pattern="[A-Za-z](?:[A-Za-z0-9_-]{0,28}[A-Za-z0-9])?"></label>
@@ -666,10 +682,11 @@ if ($role === 'reseller' && $selectedCustomer !== '') {
 <?php endif; ?>
 </div></td></tr><?php endforeach; ?>
 </tbody></table></section>
+<?php endif; ?>
 <?php if ($selectedCustomer !== ''): ?>
-<section><h2><?= $escape($selectedCustomer) ?></h2><nav class="reseller-tabs" aria-label="Customer resources">
+<section class="reseller-customer-header"><a class="reseller-back" href="/plugins/reseller/">← Customers</a><h2><?= $escape($selectedCustomer) ?></h2><nav class="reseller-tabs" aria-label="Customer resources">
 <?php foreach (['account' => 'Account', 'web' => 'WEB', 'dns' => 'DNS', 'mail' => 'MAIL', 'db' => 'DB', 'cron' => 'CRON', 'backup' => 'BACKUP', 'files' => 'Files', 'terminal' => 'Terminal', 'stats' => 'Statistics', 'history' => 'History', 'logins' => 'Logins', 'notifications' => 'Notices'] as $tab => $label): if (!in_array($tab, ['account', 'files', 'terminal', 'stats', 'history', 'logins', 'notifications'], true) && empty($services[$tab])) continue; ?>
-<a href="?customer=<?= rawurlencode($selectedCustomer) ?>&amp;view=<?= rawurlencode($tab) ?>" <?= $view === $tab ? 'aria-current="page"' : '' ?>><?= $escape($label) ?></a>
+<a href="?customer=<?= rawurlencode($selectedCustomer) ?>&amp;view=<?= rawurlencode($tab) ?>" <?= $activeTab === $tab ? 'aria-current="page"' : '' ?>><?= $escape($label) ?></a>
 <?php endforeach; ?></nav></section>
 <?php if ($resources !== null):
     $resourceTemplates = [
