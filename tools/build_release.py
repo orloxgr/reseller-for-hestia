@@ -18,8 +18,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / 'dist'
 TOP_LEVEL = ('addon.json', 'LICENSE', 'README.md')
-DIRECTORIES = {'src': ('.py', '.php'), 'panel': ('.php', '.js'),
-               'tools': ('.py', '.sh'), 'tests': ('.py',)}
+DIRECTORIES = {'tools': ('.py', '.sh'), 'tests': ('.py',)}
 
 
 def tracked_files():
@@ -40,8 +39,41 @@ def files(tracked):
         if name not in tracked:
             raise RuntimeError(f'Untracked release file: {name}')
         yield path
+    # The installer copies these whole trees. Include every file it would copy,
+    # and refuse local files that could otherwise enter an installed release.
+    for directory in ('src', 'panel'):
+        root = ROOT / directory
+        if root.is_symlink() or not root.is_dir():
+            raise RuntimeError(f'Missing or linked release directory: {directory}')
+        paths = []
+        for path in sorted(root.rglob('*')):
+            relative = path.relative_to(root)
+            if '__pycache__' in relative.parts or path.name.endswith('.pyc'):
+                continue
+            if path.is_symlink():
+                raise RuntimeError(f'Linked release file: {path}')
+            if path.is_dir():
+                continue
+            if not path.is_file():
+                raise RuntimeError(f'Unsupported release file: {path}')
+            if path.relative_to(ROOT).as_posix() not in tracked:
+                raise RuntimeError(f'Untracked release file: {path}')
+            paths.append(path)
+        if not paths:
+            raise RuntimeError(f'No release files in {directory}')
+        present = {path.relative_to(ROOT).as_posix() for path in paths}
+        expected = {name for name in tracked if name.startswith(directory + '/')
+                    and '__pycache__' not in Path(name).parts
+                    and not name.endswith('.pyc')}
+        if missing := expected - present:
+            raise RuntimeError(f'Missing tracked release file: {sorted(missing)[0]}')
+        for path in paths:
+            yield path
     for directory, suffixes in DIRECTORIES.items():
-        paths = sorted(path for path in (ROOT / directory).iterdir()
+        root = ROOT / directory
+        if root.is_symlink() or not root.is_dir():
+            raise RuntimeError(f'Missing or linked release directory: {directory}')
+        paths = sorted(path for path in root.iterdir()
                        if path.is_file() and path.suffix in suffixes
                        and (directory != 'tests' or path.name.startswith('test_')))
         if not paths:

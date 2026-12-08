@@ -3,6 +3,7 @@
 import importlib.util
 from pathlib import Path
 import subprocess
+import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -31,12 +32,24 @@ class ReleaseBuilderTests(unittest.TestCase):
             with patch.object(builder, 'ROOT', root), patch.object(builder, 'OUTPUT', root / 'dist'):
                 tracked = builder.tracked_files()
                 self.assertEqual(len(list(builder.files(tracked))), 7)
+                asset = root / 'panel/assets/theme.css'
+                asset.parent.mkdir()
+                asset.write_text('fixture\n')
+                subprocess.run(['git', 'add', '--', 'panel/assets/theme.css'], cwd=root, check=True)
                 builder.main()
                 archive = root / 'dist/reseller-for-hestia-0.1.0.tar.gz'
                 original = archive.read_bytes()
-                private = root / 'src/private.py'
-                private.write_text('private data\n')
-                with self.assertRaisesRegex(RuntimeError, 'Untracked release file'):
+                with tarfile.open(archive, 'r:gz') as package:
+                    self.assertIn('reseller-for-hestia-0.1.0/panel/assets/theme.css',
+                                  package.getnames())
+                for name in ('private.py', 'private.txt'):
+                    private = root / 'src' / name
+                    private.write_text('private data\n')
+                    with self.assertRaisesRegex(RuntimeError, 'Untracked release file'):
+                        builder.main()
+                    private.unlink()
+                asset.unlink()
+                with self.assertRaisesRegex(RuntimeError, 'Missing tracked release file'):
                     builder.main()
                 self.assertEqual(archive.read_bytes(), original)
 
