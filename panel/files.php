@@ -51,6 +51,7 @@ $parentPath = str_contains($filePath, '/') ? substr($filePath, 0, (int) strrpos(
 <p>Choose up to 100 files or folders from this page.</p>
 <label>ZIP destination within home<input name="destination" value="<?= $escape($filePath === '' ? 'selected.zip' : $filePath . '/selected.zip') ?>"></label><button name="action" value="fs-archive-create" <?= $readOnly ? 'disabled' : '' ?>>Create ZIP</button>
 <button name="action" value="fs-download-selected" <?= $readOnly ? 'disabled' : '' ?>>Download selected ZIP</button>
+<p class="muted">For files being updated, use Create ZIP and download the completed file. A streamed ZIP can fail if a source changes during transfer.</p>
 <label>Copy or move to folder within home (blank means home)<input name="target_folder" placeholder="web/example.com/public_html/other"></label><button name="action" value="fs-batch-copy" <?= $readOnly ? 'disabled' : '' ?>>Copy selected</button><button name="action" value="fs-batch-move" <?= $readOnly ? 'disabled' : '' ?>>Move selected</button>
 <label>To permanently delete the selected files and folders with all contents, type DELETE SELECTED<input name="confirm"></label><button name="action" value="fs-batch-delete" <?= $readOnly ? 'disabled' : '' ?>>Delete selected</button>
 </form>

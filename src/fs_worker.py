@@ -835,8 +835,11 @@ def selected_zip(home_fd, paths, output, ready=None):
         def __init__(self, stream):
             self.stream = stream
             self.size = 0
+            self.aborted = False
 
         def write(self, data):
+            if self.aborted:
+                raise BrokenPipeError('ZIP stream aborted before completion.')
             self.size += len(data)
             if self.size > MAX_ARCHIVE_OUTPUT_BYTES:
                 raise Refused('ZIP output exceeds the size limit.')
@@ -871,7 +874,8 @@ def selected_zip(home_fd, paths, output, ready=None):
                 opened = os.open(name, os.O_RDONLY | FILE, dir_fd=parent_fd)
                 try:
                     actual = os.fstat(opened)
-                    if not stat.S_ISREG(actual.st_mode) or actual.st_size != info.st_size:
+                    if (not stat.S_ISREG(actual.st_mode) or actual.st_size != info.st_size or
+                            (actual.st_dev, actual.st_ino) != (info.st_dev, info.st_ino)):
                         raise Refused('Archive source changed during download.')
                     with archive.open(archive_name, 'w', force_zip64=True) as stored:
                         remaining = actual.st_size
@@ -882,6 +886,10 @@ def selected_zip(home_fd, paths, output, ready=None):
                             stored.write(block)
                             remaining -= len(block)
                         if os.read(opened, 1):
+                            raise Refused('Archive source changed during download.')
+                        finished = os.fstat(opened)
+                        if ((finished.st_size, finished.st_mtime_ns, finished.st_ctime_ns) !=
+                                (actual.st_size, actual.st_mtime_ns, actual.st_ctime_ns)):
                             raise Refused('Archive source changed during download.')
                 finally:
                     os.close(opened)
@@ -895,10 +903,17 @@ def selected_zip(home_fd, paths, output, ready=None):
         counters['entries'] = counters['bytes'] = 0
         if ready is not None:
             ready()
-        with zipfile.ZipFile(LimitedOutput(output), 'w', compression=zipfile.ZIP_DEFLATED,
+        limited = LimitedOutput(output)
+        with zipfile.ZipFile(limited, 'w', compression=zipfile.ZIP_DEFLATED,
                              compresslevel=6, allowZip64=True) as archive:
-            for parts in source_parts:
-                visit(source_dir, parts[-1], parts[-1], archive)
+            try:
+                for parts in source_parts:
+                    visit(source_dir, parts[-1], parts[-1], archive)
+            except BaseException:
+                # Once the HTTP body starts, status cannot change. Do not write a
+                # central directory for a partial archive that would unzip as valid.
+                limited.aborted = True
+                raise
 
 
 def selected_download(request):

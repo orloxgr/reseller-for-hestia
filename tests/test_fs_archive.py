@@ -60,6 +60,41 @@ class ArchiveTests(unittest.TestCase):
                                      ready=lambda: ready.append(True))
         self.assertEqual(ready, [])
 
+    def test_selected_stream_does_not_finalize_a_changed_file(self):
+        source = self.home / 'large.bin'
+
+        for change in ('truncate', 'overwrite'):
+            with self.subTest(change=change):
+                source.write_bytes(os.urandom(3 * 1024 * 1024))
+
+                class ChangingOutput(io.BytesIO):
+                    changed = False
+
+                    def seek(self, *args):
+                        raise io.UnsupportedOperation()
+
+                    def tell(self):
+                        raise io.UnsupportedOperation()
+
+                    def write(self, data):
+                        count = super().write(data)
+                        if len(data) > 500000 and not self.changed:
+                            self.changed = True
+                            with source.open('r+b') as handle:
+                                if change == 'truncate':
+                                    handle.truncate(1024 * 1024)
+                                else:
+                                    handle.seek(2 * 1024 * 1024)
+                                    handle.write(b'changed' * 100)
+                        return count
+
+                output = ChangingOutput()
+                with self.assertRaises((self.worker.Refused, BrokenPipeError)):
+                    self.worker.selected_zip(self.fd, ['large.bin'], output)
+                self.assertTrue(output.changed)
+                with self.assertRaises(zipfile.BadZipFile):
+                    zipfile.ZipFile(io.BytesIO(output.getvalue()))
+
     def test_round_trip_and_existing_destination(self):
         source = self.home / 'source'
         source.mkdir()
