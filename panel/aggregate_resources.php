@@ -11,11 +11,14 @@ $detailViews = ['web' => 'web-domain', 'dns' => 'dns-domain', 'mail' => 'mail-do
 $page = (int) ($aggregateResources['page'] ?? 0);
 $pageSize = (int) ($aggregateResources['page_size'] ?? 50);
 $total = (int) ($aggregateResources['total'] ?? 0);
+$aggregateQuery = is_string($_GET['q'] ?? null) ? $_GET['q'] : '';
+$pageQuery = $aggregateQuery !== '' ? '&amp;q=' . rawurlencode($aggregateQuery) : '';
 ?>
+<div class="toolbar reseller-customer-toolbar"><div class="toolbar-inner"><div class="toolbar-right"><div class="toolbar-search"><form method="get" action="/plugins/reseller/"><input type="hidden" name="view" value="<?= $escape($view) ?>"><input class="form-control" type="search" name="q" maxlength="100" value="<?= $escape($aggregateQuery) ?>" placeholder="Search <?= $escape(strtolower($aggregateLabels[$view] ?? 'resources')) ?>" aria-label="Search <?= $escape($aggregateLabels[$view] ?? 'resources') ?>"><button class="toolbar-input-submit" title="Search" aria-label="Search"><i class="fas fa-magnifying-glass" aria-hidden="true"></i></button></form></div></div></div></div>
 <section class="reseller-aggregate-list">
 <h2><?= $escape($aggregateLabels[$view] ?? $view) ?> <small class="muted"><?= $escape($total) ?></small></h2>
 <?php if (!empty($aggregateResources['unavailable_customers'])): ?><p class="notice error">Some customer accounts require review: <?= $escape(implode(', ', $aggregateResources['unavailable_customers'])) ?></p><?php endif; ?>
-<?php if (!$total): ?><p class="muted">No <?= $escape(strtolower($aggregateLabels[$view] ?? 'resources')) ?> for your customers.</p><?php else: ?>
+<?php if (!$total): ?><p class="muted"><?= $aggregateQuery !== '' ? 'No matching' : 'No' ?> <?= $escape(strtolower($aggregateLabels[$view] ?? 'resources')) ?> for your customers.</p><?php else: ?>
 <div class="units-table" role="table"><div class="units-table-header" role="row"><div class="units-table-cell" role="columnheader">Name</div><div class="units-table-cell" role="columnheader">Customer</div><div class="units-table-cell" role="columnheader">Details</div></div>
 <?php foreach (($aggregateResources['rows'] ?? []) as $row):
     if (!is_array($row) || !is_array($row['item'] ?? null)) continue;
@@ -40,6 +43,6 @@ $total = (int) ($aggregateResources['total'] ?? 0);
 ?><div class="units-table-row" role="row"><div class="units-table-cell units-table-heading-cell" role="cell"><a href="<?= $detailUrl ?>"><?= $escape($name) ?></a></div><div class="units-table-cell" role="cell"><a href="?customer=<?= rawurlencode($customerName) ?>"><?= $escape($customerName) ?></a></div><div class="units-table-cell" role="cell"><?= $escape(implode(' · ', $parts)) ?></div></div><?php endforeach; ?>
 </div>
 <div class="units-table-footer"><p><?= $escape(min($total, $page * $pageSize + 1)) ?>–<?= $escape(min($total, ($page + 1) * $pageSize)) ?> of <?= $escape($total) ?></p>
-<?php if ($page > 0): ?><a href="?view=<?= rawurlencode($view) ?>&amp;page=<?= $escape($page - 1) ?>">Previous</a><?php endif; ?>
-<?php if (($page + 1) * $pageSize < $total): ?><a href="?view=<?= rawurlencode($view) ?>&amp;page=<?= $escape($page + 1) ?>">Next</a><?php endif; ?></div>
+<?php if ($page > 0): ?><a href="?view=<?= rawurlencode($view) ?>&amp;page=<?= $escape($page - 1) ?><?= $pageQuery ?>">Previous</a><?php endif; ?>
+<?php if (($page + 1) * $pageSize < $total): ?><a href="?view=<?= rawurlencode($view) ?>&amp;page=<?= $escape($page + 1) ?><?= $pageQuery ?>">Next</a><?php endif; ?></div>
 <?php endif; ?></section>

@@ -562,7 +562,8 @@ foreach (($state['customers'] ?? []) as $customer) {
 }
 if ($role === 'reseller' && $selectedCustomer === '' && $view !== 'user') {
     $aggregateResources = $bridge(['actor' => $actor, 'action' => 'resource-list-all',
-                                   'kind' => $view, 'page' => $filePage]);
+                                   'kind' => $view, 'page' => $filePage,
+                                   'query' => $searchQuery]);
 }
 if ($role === 'reseller' && $selectedCustomer !== '') {
     if ($view === 'cron') {

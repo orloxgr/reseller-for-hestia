@@ -2353,6 +2353,10 @@ class Service:
         page = request.get('page', 0)
         if type(page) is not int or not 0 <= page <= 1000:
             raise Refused('Invalid customer service page.')
+        query = request.get('query', '')
+        if not isinstance(query, str) or len(query) > 100 or any(ord(char) < 32 for char in query):
+            raise Refused('Invalid customer service search.')
+        query = query.strip().casefold()
         page_size = 50
         offset = page * page_size
         rows = []
@@ -2371,6 +2375,8 @@ class Service:
                 unavailable.append(username)
                 continue
             for name, item in sorted(items.items()):
+                if query and query not in username.casefold() and query not in name.casefold():
+                    continue
                 if offset <= total < offset + page_size:
                     rows.append(dict(customer=username, name=name, item=item))
                 total += 1

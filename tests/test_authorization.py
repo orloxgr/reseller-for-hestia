@@ -142,14 +142,21 @@ class AuthorizationTests(unittest.TestCase):
                              (52, 50, 52, 2))
             self.assertEqual([(row['customer'], row['name']) for row in last['rows']],
                              [('clientone', 'site-50.example'), ('clientthree', 'second.example')])
-            self.assertEqual(calls, [('clientone', 'web'), ('clientthree', 'web')] * 2)
+            filtered = self.request('resellerone', 'resource-list-all', kind='web', query='SECOND')
+            self.assertEqual([(row['customer'], row['name']) for row in filtered['rows']],
+                             [('clientthree', 'second.example')])
+            foreign = self.request('resellerone', 'resource-list-all', kind='web', query='clienttwo')
+            self.assertEqual((foreign['rows'], foreign['total']), ([], 0))
+            self.assertEqual(calls, [('clientone', 'web'), ('clientthree', 'web')] * 4)
             with self.assertRaises(reseller.Refused):
                 self.request('admin', 'resource-list-all', kind='web')
             with self.assertRaises(reseller.Refused):
                 self.request('resellerone', 'resource-list-all', kind='account')
             with self.assertRaises(reseller.Refused):
                 self.request('resellerone', 'resource-list-all', kind='web', page=-1)
-            self.assertEqual(calls, [('clientone', 'web'), ('clientthree', 'web')] * 2)
+            with self.assertRaises(reseller.Refused):
+                self.request('resellerone', 'resource-list-all', kind='web', query='bad\nsearch')
+            self.assertEqual(calls, [('clientone', 'web'), ('clientthree', 'web')] * 4)
 
     def test_incremental_snapshots_follow_admin_policy_and_customer_ownership(self):
         key = self.service.hestia / 'data/users/clientone/restic.conf'
