@@ -13,5 +13,5 @@ if (empty($terminal['ok'])): ?>
 <p class="terminal-status" role="status">Ready.</p>
 <div class="terminal-screen" aria-label="Customer terminal"></div>
 </section>
-<script type="module" src="?asset=terminal.js"></script>
+<script type="module" src="/plugins/reseller/terminal.js"></script>
 <?php endif; ?>

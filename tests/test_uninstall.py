@@ -81,6 +81,18 @@ class UninstallTests(unittest.TestCase):
         self.assertTrue((self.paths['ROUTE'] / 'foreign.php').exists())
         self.assertTrue(self.paths['STATE'].exists())
 
+    def test_static_assets_are_owned_and_removed(self):
+        for name in manage.ASSETS:
+            (self.paths['ROUTE'] / name).write_text('// Managed by ' + manage.ID + '\n')
+        (self.paths['ROUTE'] / manage.ASSETS[0]).write_text('foreign asset\n')
+        with self.assertRaises(RuntimeError):
+            manage.uninstall()
+        self.assertTrue((self.native / 'user.conf').exists())
+        (self.paths['ROUTE'] / manage.ASSETS[0]).write_text('// Managed by ' + manage.ID + '\n')
+        manage.uninstall()
+        self.assertFalse(self.paths['ROUTE'].exists())
+        self.assertTrue((self.native / 'user.conf').exists())
+
     def test_pending_web_ip_change_blocks_uninstall_until_recovered(self):
         database = sqlite3.connect(self.paths['STATE'] / 'state.sqlite3')
         database.executescript('''

@@ -32,6 +32,7 @@ SUDOERS = Path('/etc/sudoers.d/reseller-for-hestia')
 STATE = Path('/var/lib/reseller-for-hestia')
 MARKER = '.addon-owner'
 LOCK_NAME = '.operation-lock'
+ASSETS = ('upload.js', 'archive-jobs.js', 'database-exports.js', 'terminal.js')
 
 
 def owned_dir(path):
@@ -61,7 +62,9 @@ def check_targets():
     check_file(SUDOERS, '# Managed by ' + ID + '\n')
     if ROUTE.exists():
         check_file(ROUTE / 'index.php', '<?php\n// Managed by ' + ID + '\n')
-        unexpected = {item.name for item in ROUTE.iterdir()} - {MARKER, 'index.php'}
+        for name in ASSETS:
+            check_file(ROUTE / name, '// Managed by ' + ID + '\n')
+        unexpected = {item.name for item in ROUTE.iterdir()} - {MARKER, 'index.php', *ASSETS}
         if unexpected:
             raise RuntimeError(f'Refusing unexpected file in addon route: {ROUTE}')
 
@@ -211,6 +214,10 @@ def _install_locked():
         ROUTE.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
         mkdir_owned(ROUTE, 0o755)
         write(ROUTE / 'index.php', route_text(release), 0o644)
+        for name in ASSETS:
+            write(ROUTE / name,
+                  '// Managed by ' + ID + '\n' + (release / 'panel' / name).read_text(encoding='utf-8'),
+                  0o644)
         write(COMMAND, '#!/bin/sh\n# Managed by ' + ID + '\nexec /usr/bin/python3 -I ' +
               str(ACTIVE / 'src/reseller.py') + ' "$@"\n', 0o755)
         write(MENU, (release / 'panel/menu.js').read_text(encoding='utf-8'), 0o644)
@@ -242,6 +249,14 @@ def _install_locked():
                 restore.symlink_to(old, target_is_directory=True)
                 os.replace(restore, ACTIVE)
                 write(ROUTE / 'index.php', route_text(old), 0o644)
+                for name in ASSETS:
+                    previous = old / 'panel' / name
+                    if previous.is_file():
+                        write(ROUTE / name,
+                              '// Managed by ' + ID + '\n' + previous.read_text(encoding='utf-8'),
+                              0o644)
+                    else:
+                        (ROUTE / name).unlink(missing_ok=True)
                 if (old / 'panel/menu.js').is_file():
                     write(MENU, (old / 'panel/menu.js').read_text(encoding='utf-8'), 0o644)
             else:

@@ -12,6 +12,8 @@ if (panel) {
   let cursor = 0;
   let polling = false;
   let writes = Promise.resolve();
+  let pendingInput = '';
+  let inputTimer = null;
   const decoder = new TextDecoder('utf-8');
 
   async function request(action, extra = {}) {
@@ -32,6 +34,21 @@ if (panel) {
   function setStatus(message) { status.textContent = message; }
   function showError(error) { setStatus(error instanceof Error ? error.message : 'Terminal unavailable.'); }
 
+  function flushInput() {
+    inputTimer = null;
+    const sessionId = terminalId;
+    const data = pendingInput;
+    pendingInput = '';
+    if (!sessionId || !data) return;
+    const characters = Array.from(data);
+    for (let offset = 0; offset < characters.length; offset += 1024) {
+      const chunk = characters.slice(offset, offset + 1024).join('');
+      writes = writes.then(() => terminalId === sessionId
+        ? request('terminal-write', { data: chunk, terminal_id: sessionId }) : undefined)
+        .catch((error) => { if (terminalId === sessionId) showError(error); });
+    }
+  }
+
   async function prepareTerminal() {
     if (terminal) return;
     const xterm = await import('/js/dist/xterm.min.js');
@@ -41,10 +58,12 @@ if (panel) {
     terminal.focus();
     terminal.onData((data) => {
       if (!terminalId) return;
-      for (let offset = 0; offset < data.length; offset += 1024) {
-        const chunk = data.slice(offset, offset + 1024);
-        writes = writes.then(() => request('terminal-write', { data: chunk })).catch(showError);
+      if (pendingInput.length + data.length > 16384) {
+        setStatus('Terminal input is limited to 16 KiB per paste.');
+        return;
       }
+      pendingInput += data;
+      if (!inputTimer) inputTimer = setTimeout(flushInput, 40);
     });
   }
 
@@ -111,6 +130,9 @@ if (panel) {
   async function stopTerminal() {
     const closing = terminalId;
     terminalId = '';
+    pendingInput = '';
+    if (inputTimer) clearTimeout(inputTimer);
+    inputTimer = null;
     start.disabled = false;
     close.disabled = true;
     if (closing) {

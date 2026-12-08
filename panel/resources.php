@@ -46,7 +46,7 @@ if ($domain !== '') $url .= '&amp;domain=' . rawurlencode($domain);
 </td></tr><?php endforeach; ?></tbody></table><?php endif; ?>
 <?php if (!empty(array_filter($databaseExports['jobs'] ?? [], static fn($job) => is_array($job) && in_array($job['status'] ?? '', ['queued', 'running'], true)))): ?>
 <p id="reseller-database-export-poll" role="status" data-url="<?= $escape('?format=database-exports&customer=' . rawurlencode($selectedCustomer)) ?>" data-page="<?= $escape('?customer=' . rawurlencode($selectedCustomer) . '&view=db') ?>">Preparing SQL export…</p>
-<script src="?asset=database-exports.js" defer></script>
+<script src="/plugins/reseller/database-exports.js" defer></script>
 <?php endif; ?>
 <?php endif; ?>
 <?php if ($view === 'backup'): ?><p><a href="?customer=<?= rawurlencode($selectedCustomer) ?>&amp;view=backup-exclusions">Backup exclusions</a></p><?php endif; ?>

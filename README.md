@@ -17,7 +17,7 @@ When an administrator enables Hestia's native phpMyAdmin SSO, a reseller can ope
 The same flow was tested with a separate MariaDB server registered as a Hestia database host and configured in phpMyAdmin; the reseller created a remote database and SSO selected the matching server.
 A suspended customer cannot start phpMyAdmin SSO, even from a previously opened form; the link returns when the customer is restored.
 Resellers can set each customer's native default list sort order to date or name from the account view.
-The source archive passed all 87 unit and security checks on the isolated Linux lab without skipped tests. The Web Terminal also passed real reseller panel and customer UID tests, including foreign-reseller denial, concurrent opens, configuration and shell revocation, and install/uninstall locking.
+The source archive passed all 88 unit and security checks on the isolated Linux lab without skipped tests. The Web Terminal also passed real reseller panel and customer UID tests, including foreign-reseller denial, concurrent opens, configuration and shell revocation, and install/uninstall locking. A real Chrome session opened the terminal, ran a command, closed it and navigated to Files and DB.
 
 ## Install
 
@@ -50,7 +50,7 @@ An interrupted WEB IP change must be recovered from the reseller dashboard befor
 
 ## Design
 
-The addon does not change existing Hestia files. It installs its own route and menu script and calls native Hestia commands through a backend that checks reseller ownership and package policy on every request. It uses no shared administrator API key. Customer accounts remain normal Hestia users and can sign in directly.
+The addon does not change existing Hestia files. It installs its own route, JavaScript assets and menu script and calls native Hestia commands through a backend that checks reseller ownership and package policy on every request. It uses no shared administrator API key. Customer accounts remain normal Hestia users and can sign in directly.
 
 Backups use Hestia's configured backup system. Remote archives can be fetched for download, and supported remote backups can be restored through Hestia's native queue.
 On hosts where AppArmor confines the native FTP client, ensure it can read Hestia's backup directory and verify that an FTP archive reaches the remote host. Hestia can list a remote backup even when its FTP upload fails.

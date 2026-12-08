@@ -20,7 +20,7 @@ $panel = new class implements ArrayAccess {
 require $root . '/web/inc/main.php';
 header('Cache-Control: no-store, private');
 header('X-Robots-Tag: noindex, nofollow');
-header('Referrer-Policy: no-referrer');
+header('Referrer-Policy: same-origin');
 
 $actor = $_SESSION['user'] ?? '';
 if (!is_string($actor) || !preg_match('/^[A-Za-z](?:[A-Za-z0-9_-]{0,28}[A-Za-z0-9])?$/D', $actor) || !empty($_SESSION['look'])) {
@@ -29,13 +29,6 @@ if (!is_string($actor) || !preg_match('/^[A-Za-z](?:[A-Za-z0-9_-]{0,28}[A-Za-z0-
 }
 $readOnly = !empty($read_only);
 $escape = static fn(mixed $value): string => htmlspecialchars((string) $value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
-
-if ($_SERVER['REQUEST_METHOD'] === 'GET' &&
-    in_array($_GET['asset'] ?? '', ['upload.js', 'archive-jobs.js', 'database-exports.js', 'terminal.js'], true)) {
-    header('Content-Type: text/javascript; charset=utf-8');
-    readfile(__DIR__ . '/' . $_GET['asset']);
-    exit;
-}
 
 $bridge = static function (array $request) use ($root): array {
     $pipes = [];
@@ -449,7 +442,7 @@ form{display:flex;flex-wrap:wrap;gap:.65rem;align-items:end;margin:.6rem 0}label
 input,select,textarea,button{font:inherit;padding:.45rem .6rem;border:1px solid #aeb8c5;border-radius:4px}button{background:#1b70b4;color:#fff;border-color:#1b70b4;cursor:pointer}button:disabled{opacity:.55;cursor:not-allowed}
 table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:.6rem;border-bottom:1px solid #e8ebef;vertical-align:top}.actions{display:flex;flex-wrap:wrap;gap:.4rem}
 .notice{padding:.75rem;border-radius:4px;background:#e6f4ea}.error{background:#fce8e6}.muted{color:#566273}details{margin:.5rem 0}summary{cursor:pointer}
-.terminal-screen{height:420px;background:#10151d;padding:.5rem;overflow:hidden}.terminal-screen .xterm{height:100%}
+.terminal-screen{height:420px;background:#10151d;padding:.5rem;overflow:hidden}.terminal-screen .xterm{height:100%;position:relative;cursor:text;user-select:none}.terminal-screen .xterm-helpers{position:absolute;top:0;z-index:5}.terminal-screen .xterm-helper-textarea{position:absolute;left:-9999em;top:0;width:0;height:0;margin:0;padding:0;border:0;opacity:0;resize:none;overflow:hidden}.terminal-screen .xterm-viewport{position:absolute;inset:0;overflow-y:scroll;background:#10151d}.terminal-screen .xterm-screen{position:relative}.terminal-screen .xterm-screen canvas{position:absolute;top:0;left:0}.terminal-screen .xterm-char-measure-element{position:absolute;left:-9999em;top:0;visibility:hidden}.terminal-screen .xterm-accessibility:not(.debug),.terminal-screen .xterm-message{position:absolute;inset:0;z-index:10;color:transparent;pointer-events:none}.terminal-screen .live-region{position:absolute;left:-9999px;width:1px;height:1px;overflow:hidden}
 </style>
 </head>
 <body>
