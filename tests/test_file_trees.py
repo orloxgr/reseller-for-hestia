@@ -61,6 +61,32 @@ class FileTreeTests(unittest.TestCase):
             finally:
                 os.close(home_fd)
 
+    def test_confirmed_link_delete_removes_only_the_link(self):
+        from src import fs_worker
+
+        with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as outside:
+            root = Path(home)
+            foreign = Path(outside) / 'protected.txt'
+            foreign.write_text('safe', encoding='utf-8')
+            (root / 'outside-link').symlink_to(foreign)
+            home_fd = os.open(home, os.O_PATH | os.O_DIRECTORY)
+            try:
+                listing = fs_worker.operate(dict(home_fd=home_fd, action='fs-list', path=''))
+                self.assertEqual(listing['entries'][0]['kind'], 'link')
+                with self.assertRaises(fs_worker.Refused):
+                    fs_worker.operate(dict(home_fd=home_fd, action='fs-delete',
+                                           path='outside-link', confirm='wrong'))
+                with self.assertRaises(fs_worker.Refused):
+                    fs_worker.operate(dict(home_fd=home_fd, action='fs-delete-tree',
+                                           path='outside-link', confirm='outside-link'))
+                self.assertTrue((root / 'outside-link').is_symlink())
+                fs_worker.operate(dict(home_fd=home_fd, action='fs-delete',
+                                       path='outside-link', confirm='outside-link'))
+                self.assertFalse((root / 'outside-link').is_symlink())
+                self.assertEqual(foreign.read_text(encoding='utf-8'), 'safe')
+            finally:
+                os.close(home_fd)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -482,7 +482,9 @@ def operate(request):
             start = page * LIST_PAGE_SIZE
             for name in sorted(names)[start:start + LIST_PAGE_SIZE]:
                 info = os.stat(name, dir_fd=fd, follow_symlinks=False)
-                kind = 'directory' if stat.S_ISDIR(info.st_mode) else 'file' if stat.S_ISREG(info.st_mode) else 'other'
+                kind = ('directory' if stat.S_ISDIR(info.st_mode) else
+                        'file' if stat.S_ISREG(info.st_mode) else
+                        'link' if stat.S_ISLNK(info.st_mode) else 'other')
                 entries.append(dict(name=name, kind=kind, size=info.st_size,
                                     mode=format(stat.S_IMODE(info.st_mode) & 0o777, '03o'),
                                     modified=int(info.st_mtime)))
@@ -652,7 +654,7 @@ def operate(request):
                     with directory(fd, [name]) as target:
                         remove_tree(target)
                 os.rmdir(name, dir_fd=fd)
-            elif stat.S_ISREG(info.st_mode):
+            elif stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode):
                 if action == 'fs-delete-tree':
                     raise Refused('Choose a folder for recursive deletion.')
                 os.unlink(name, dir_fd=fd)
