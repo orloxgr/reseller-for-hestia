@@ -60,7 +60,7 @@ $metrics = ['PACKAGE' => 'Package', 'IP_OWNED' => 'Assigned IPs',
 <input type="hidden" name="operation" value="<?= $escape($operation) ?>">
 <input type="hidden" name="notification_id" value="<?= $escape((string) $rowId) ?>">
 <?php if ($operation === 'delete'): ?><label>Type <?= $escape((string) $rowId) ?><input name="confirm" required></label><?php endif; ?>
-<button <?= $readOnly ? 'disabled' : '' ?>><?= $escape($label) ?></button></form>
+<button class="button" <?= $readOnly ? 'disabled' : '' ?>><?= $escape($label) ?></button></form>
 <?php endforeach; ?></td>
 <?php endif; ?>
 </tr><?php endforeach; ?>

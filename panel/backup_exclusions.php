@@ -29,5 +29,5 @@ $hints = ['web' => 'domain or domain:path', 'dns' => 'domain',
 <label><?= $escape($label) ?> (<?= $escape($hints[$key]) ?>)
 <input name="exclude_<?= $escape($key) ?>" value="<?= $escape(implode(', ', $values)) ?>" maxlength="4096"></label>
 <?php endforeach; ?>
-<button <?= $readOnly ? 'disabled' : '' ?>>Save exclusions</button>
+<button class="button" <?= $readOnly ? 'disabled' : '' ?>>Save exclusions</button>
 </form></section>

@@ -37,6 +37,6 @@ $base = '?customer=' . rawurlencode($selectedCustomer) . '&amp;domain=' . rawurl
 <label><?= $escape($label) ?><input name="<?= $escape($name) ?>" type="<?= $type ?>" value="<?= $type === 'password' ? '' : $escape((string) $default) ?>" maxlength="512" <?= $type === 'password' ? 'autocomplete="new-password"' : '' ?>></label>
 <?php endif; ?>
 <?php endforeach; ?>
-<button <?= ($readOnly || empty($resources['clean'])) ? 'disabled' : '' ?>>Install <?= $escape($app) ?></button>
+<button class="button" <?= ($readOnly || empty($resources['clean'])) ? 'disabled' : '' ?>>Install <?= $escape($app) ?></button>
 </form>
 <?php endif; ?></section>
