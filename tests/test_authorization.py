@@ -2320,6 +2320,7 @@ class AuthorizationTests(unittest.TestCase):
         dns = {'site.example': {'IP': '192.0.2.10', 'SUSPENDED': 'no'},
                'alias.example': {'IP': '192.0.2.10', 'SUSPENDED': 'no'}}
         fail_alias = {'value': True}
+        fail_mail = {'value': False}
 
         def runner(*args):
             self.commands.append(args)
@@ -2330,6 +2331,9 @@ class AuthorizationTests(unittest.TestCase):
                     fail_alias['value'] = False
                     raise reseller.Refused('Simulated native DNS failure.')
                 dns[args[2]]['IP'] = args[3]
+            if args[0] == 'v-rebuild-mail-domain' and fail_mail['value']:
+                fail_mail['value'] = False
+                raise reseller.Refused('Simulated native MAIL rebuild failure.')
             if args[0] == 'v-list-web-domains':
                 return json.dumps({'site.example': {}})
             if args[0] == 'v-list-web-domain':
@@ -2375,6 +2379,25 @@ class AuthorizationTests(unittest.TestCase):
             self.assertEqual(dns['alias.example']['IP'], '198.51.100.22')
             self.assertEqual(sum(call[0] == 'v-change-web-domain-ip' for call in self.commands), 1)
             self.assertEqual(sum(call[0] == 'v-rebuild-mail-domain' for call in self.commands), 1)
+            fail_mail['value'] = True
+            with self.assertRaisesRegex(reseller.Refused, 'needs recovery'):
+                self.request('resellerone', 'resource-change', customer='clientone',
+                             kind='web', operation='ip-change', domain='site.example',
+                             ip='192.0.2.10')
+            pending = self.service.db.execute('SELECT status FROM web_ip_changes WHERE customer=?',
+                                              ('clientone',)).fetchone()
+            self.assertEqual(pending['status'], 'failed')
+            self.assertEqual(state['IP'], '192.0.2.10')
+            self.assertEqual(dns['site.example']['IP'], '192.0.2.10')
+            self.assertEqual(dns['alias.example']['IP'], '192.0.2.10')
+            with self.assertRaises(reseller.Refused):
+                self.request('resellertwo', 'recover-web-ip', customer='clientone',
+                             confirm='site.example')
+            self.request('resellerone', 'recover-web-ip', customer='clientone',
+                         confirm='site.example')
+            self.assertFalse(self.service.db.execute('SELECT 1 FROM web_ip_changes').fetchone())
+            self.assertEqual(sum(call[0] == 'v-change-web-domain-ip' for call in self.commands), 2)
+            self.assertEqual(sum(call[0] == 'v-rebuild-mail-domain' for call in self.commands), 3)
 
     def test_ftp_account_changes_require_domain_membership(self):
         def runner(*args):
