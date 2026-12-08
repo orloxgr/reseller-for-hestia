@@ -310,6 +310,7 @@ class UninstallTests(unittest.TestCase):
                 with patch.object(manage, 'invalidate_panel_route'):
                     manage.install()
         manage.check_installation()
+        self.assertFalse(old.exists())
         for name in manage.RETIRED_ASSETS:
             self.assertFalse((self.paths['ROUTE'] / name).exists(), name)
         manage.uninstall()

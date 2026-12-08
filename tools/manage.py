@@ -440,6 +440,13 @@ def cleanup_archive_staging():
     database = STATE / 'state.sqlite3'
     if not ACTIVE.is_symlink() or not database.is_file() or database.is_symlink():
         return
+    connection = sqlite3.connect(f'file:{database}?mode=ro', uri=True)
+    try:
+        exists = connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='archive_jobs'").fetchone()
+        if not exists or not connection.execute('SELECT 1 FROM archive_jobs LIMIT 1').fetchone():
+            return
+    finally:
+        connection.close()
     spec = importlib.util.spec_from_file_location('reseller_cleanup', ACTIVE / 'src/reseller.py')
     module = importlib.util.module_from_spec(spec)
     bytecode_was_disabled = sys.dont_write_bytecode
@@ -451,10 +458,15 @@ def cleanup_archive_staging():
     service = module.Service(hestia=HESTIA, state=STATE)
     service.connect()
     try:
-        exists = service.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='archive_jobs'").fetchone()
-        if not exists:
+        rows = service.db.execute('SELECT * FROM archive_jobs').fetchall()
+        if not hasattr(service, '_archive_alive'):
+            # A release without the retired file worker cannot produce new file
+            # jobs. Its predecessor completed cleanup before activation.
+            for row in rows:
+                if row['status'] not in ('done', 'failed') or 'staging needs administrator review' in row['message'].lower():
+                    raise RuntimeError('Legacy file job needs administrator review.')
             return
-        for row in service.db.execute('SELECT * FROM archive_jobs').fetchall():
+        for row in rows:
             if service._archive_alive(row) or service._archive_worker_alive(row):
                 raise RuntimeError('Archive operation is still running.')
             if row['status'] in ('done', 'failed'):
@@ -514,6 +526,8 @@ def _install_locked():
     mkdir_owned(STATE, 0o700)
     mkdir_owned(FILEGATOR_TMP, 0o711)
     old = ACTIVE.resolve() if ACTIVE.is_symlink() else None
+    # Run the old release's cleanup while its worker is still installed.
+    cleanup_archive_staging()
     previous_assets = {
         name: (ROUTE / name).read_text(encoding='utf-8')
         if ROUTE.exists() and (ROUTE / name).is_file() else None
@@ -568,7 +582,6 @@ def _install_locked():
                 path.unlink()
         write(COMMAND, command_text(), 0o755)
         write(MENU, (release / 'panel/menu.js').read_text(encoding='utf-8'), 0o644)
-        cleanup_archive_staging()
         cleanup_database_export_staging()
         temporary = SUDOERS.with_name('.' + SUDOERS.name + '.' + secrets.token_hex(5))
         try:
@@ -623,6 +636,14 @@ def _install_locked():
         else:
             shutil.rmtree(release, ignore_errors=True)
         raise
+    else:
+        # Keep the prior release available through rollback, then retire it
+        # after the new route and PHP-FPM cache have been validated.
+        if old is not None and old != ACTIVE.resolve():
+            try:
+                shutil.rmtree(old)
+            except OSError as exc:
+                print(f'Warning: prior addon release needs cleanup: {exc}', file=sys.stderr)
 
 
 def cleanup_failed_fresh_install():

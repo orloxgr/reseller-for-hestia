@@ -167,9 +167,6 @@ class AuthorizationTests(unittest.TestCase):
             with self.subTest(action=action), self.assertRaises(reseller.Refused):
                 self.request('resellerone', action, customer='clienttwo', package='basic', confirm='clienttwo')
         self.assertEqual(self.commands, [])
-        with self.assertRaises(reseller.Refused):
-            self.service.download(dict(actor='resellerone', action='fs-download',
-                                       customer='clienttwo', path='private.txt'))
 
     def test_aggregate_resources_only_reads_owned_customers(self):
         self.service.db.execute('UPDATE resellers SET max_users=2 WHERE username=?',
@@ -579,36 +576,6 @@ class AuthorizationTests(unittest.TestCase):
         self.assertEqual(self.commands,
                          [('v-add-fastcgi-cache', 'clientone', 'example.test', '10m', 'yes')])
 
-    def test_archive_status_is_owned_and_active_job_blocks_customer_removal(self):
-        now = int(time.time())
-        self.service.db.execute('INSERT INTO archive_jobs (id,reseller,customer,identity,action,path,destination,status,message,pid,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
-                                ('a' * 32, 'resellerone', 'clientone', 'client-1',
-                                 'fs-archive-create', 'data', 'data.zip', 'queued', '', None, now, now))
-        with self.assertRaises(reseller.Refused):
-            self.service.archive_jobs('resellertwo', {'customer': 'clientone'})
-        jobs = self.service.archive_jobs('resellerone', {'customer': 'clientone'})['jobs']
-        self.assertEqual([job['id'] for job in jobs], ['a' * 32])
-        with self.assertRaisesRegex(reseller.Refused, 'archive job'):
-            self.request('resellerone', 'delete-customer', customer='clientone', confirm='clientone')
-        with self.assertRaisesRegex(reseller.Refused, 'archive job'):
-            self.request('admin', 'transfer-customer', customer='clientone',
-                         reseller='resellerone', destination='resellertwo')
-        self.assertEqual(self.commands, [])
-
-    def test_stale_queued_job_does_not_remove_customer_staging_name(self):
-        then = int(time.time()) - 60
-        self.service.db.execute('INSERT INTO archive_jobs '
-                                '(id,reseller,customer,identity,action,path,destination,status,message,pid,created_at,updated_at) '
-                                'VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
-                                ('d' * 32, 'resellerone', 'clientone', 'client-1',
-                                 'fs-batch-copy', 'file.txt', 'copies', 'queued', '', None, then, then))
-        with mock.patch.object(self.service, '_archive_worker_alive', return_value=False), \
-             mock.patch.object(self.service, '_archive_cleanup', side_effect=AssertionError('unexpected cleanup')):
-            self.service._archive_reconcile()
-        row = self.service.db.execute('SELECT status FROM archive_jobs WHERE id=?',
-                                      ('d' * 32,)).fetchone()
-        self.assertEqual(row['status'], 'failed')
-
     def test_transfer_discards_finished_job_history_without_touching_customer_files(self):
         now = int(time.time())
         for job_id, status in (('a' * 32, 'done'), ('b' * 32, 'failed')):
@@ -617,15 +584,10 @@ class AuthorizationTests(unittest.TestCase):
                                      'fs-archive-create', 'data', 'data.zip', status, '', None, now, now))
         self.request('admin', 'update-reseller', reseller='resellertwo',
                      allowed_packages=['basic', 'premium'], max_users=2)
-        with mock.patch.object(self.service, '_archive_cleanup', side_effect=AssertionError('unexpected cleanup')) as cleanup:
-            self.request('admin', 'transfer-customer', customer='clientone',
-                         reseller='resellerone', destination='resellertwo')
-        self.assertEqual(cleanup.call_count, 0)
+        self.request('admin', 'transfer-customer', customer='clientone',
+                     reseller='resellerone', destination='resellertwo')
         self.assertEqual(self.service.db.execute(
             'SELECT COUNT(*) FROM archive_jobs WHERE customer=?', ('clientone',)).fetchone()[0], 0)
-        self.assertEqual(self.service.archive_jobs('resellertwo', {'customer': 'clientone'})['jobs'], [])
-        with self.assertRaises(reseller.Refused):
-            self.service.archive_jobs('resellerone', {'customer': 'clientone'})
 
     def test_old_file_manager_api_is_retired(self):
         for action in ('fs-list', 'fs-read', 'fs-write', 'fs-upload', 'fs-upload-chunk',
