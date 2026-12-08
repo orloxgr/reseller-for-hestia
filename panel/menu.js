@@ -3,6 +3,8 @@
   'use strict';
   if (/^\/login(?:\/|$)/.test(window.location.pathname)) return;
   const register = async () => {
+    const header = document.querySelector('.app-header .top-bar-right');
+    if (!header || document.querySelector('[data-hestia-addon="reseller-for-hestia"]')) return;
     let status;
     try {
       const response = await fetch('/plugins/reseller/?format=status', {credentials:'same-origin', cache:'no-store'});
@@ -10,8 +12,6 @@
       status = await response.json();
     } catch { return; }
     if (!status || !status.ok || !['admin', 'reseller'].includes(status.role)) return;
-    const header = document.querySelector('.app-header .top-bar-right');
-    if (!header || document.querySelector('[data-hestia-addon="reseller-for-hestia"]')) return;
     let menu = document.getElementById('hestia-addons-menu');
     if (!menu) {
       menu = document.createElement('nav');
