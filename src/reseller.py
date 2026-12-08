@@ -2197,10 +2197,7 @@ class Service:
     def _letsencrypt_key_algo(self, request):
         return self._field(request, 'key_algo', re.compile(r'^(ecdsa-256|ecdsa-384|rsa)$'))
 
-    def _generate_web_ssl(self, username, domain, item, request):
-        algorithm = self._letsencrypt_key_algo(request)
-        aliases = self._letsencrypt_aliases(item, request)
-        names = [domain, *([alias for alias in aliases.split(',') if alias] if aliases else [])]
+    def _generate_ssl(self, command_name, username, domain, names, algorithm):
         if algorithm == 'rsa':
             key_options = ['-newkey', 'rsa:4096']
         else:
@@ -2211,7 +2208,7 @@ class Service:
             private_key = Path(folder) / (domain + '.key')
             command = ['/usr/bin/openssl', 'req', '-x509', *key_options, '-sha256',
                        '-nodes', '-days', '365', '-keyout', str(private_key),
-                       '-out', str(certificate), '-subj', '/CN=' + domain,
+                       '-out', str(certificate), '-subj', '/CN=' + names[0],
                        '-addext', 'subjectAltName=' + ','.join('DNS:' + name for name in names)]
             try:
                 result = subprocess.run(command, capture_output=True, timeout=60, check=False)
@@ -2220,7 +2217,13 @@ class Service:
             if result.returncode or not certificate.is_file() or not private_key.is_file():
                 raise Refused('Certificate generation failed.')
             private_key.chmod(0o600)
-            self.runner('v-add-web-domain-ssl', username, domain, folder)
+            self.runner(command_name, username, domain, folder)
+
+    def _generate_web_ssl(self, username, domain, item, request):
+        algorithm = self._letsencrypt_key_algo(request)
+        aliases = self._letsencrypt_aliases(item, request)
+        names = [domain, *([alias for alias in aliases.split(',') if alias] if aliases else [])]
+        self._generate_ssl('v-add-web-domain-ssl', username, domain, names, algorithm)
 
     def _letsencrypt_aliases(self, item, request):
         configured = item.get('ALIAS', '')
@@ -2874,13 +2877,18 @@ class Service:
                         raise Refused('Catchall is not enabled.')
                     self._confirm(request, domain)
                     self.runner('v-delete-mail-domain-catchall', username, domain)
-            elif operation in ('ssl-install', 'ssl-delete', 'letsencrypt-enable',
+            elif operation in ('ssl-install', 'ssl-generate', 'ssl-delete', 'letsencrypt-enable',
                                'letsencrypt-disable'):
                 item = self._mail_domain(username, domain)
                 if operation == 'ssl-install':
                     if item.get('SSL') == 'yes':
                         raise Refused('Mail SSL is already enabled.')
                     self._install_ssl('v-add-mail-domain-ssl', username, domain, request)
+                elif operation == 'ssl-generate':
+                    if item.get('SSL') == 'yes':
+                        raise Refused('Mail SSL is already enabled.')
+                    self._generate_ssl('v-add-mail-domain-ssl', username, domain,
+                                       ['mail.' + domain], self._letsencrypt_key_algo(request))
                 elif operation == 'ssl-delete':
                     if item.get('SSL') != 'yes' or item.get('LETSENCRYPT') == 'yes':
                         raise Refused('Manual mail SSL is not enabled.')
