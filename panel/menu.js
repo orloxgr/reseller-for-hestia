@@ -1,6 +1,7 @@
 // Managed by reseller-for-hestia
 (() => {
   'use strict';
+  if (/^\/login(?:\/|$)/.test(window.location.pathname)) return;
   const register = async () => {
     let status;
     try {
