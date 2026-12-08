@@ -181,6 +181,13 @@ def copy_regular(source_dir, source_name, target_dir, target_name):
             copied += len(block)
             while block:
                 block = block[os.write(target, block):]
+        finished = os.fstat(source)
+        if (os.read(source, 1) or
+                (finished.st_dev, finished.st_ino, finished.st_size,
+                 finished.st_mtime_ns, finished.st_ctime_ns) !=
+                (info.st_dev, info.st_ino, info.st_size,
+                 info.st_mtime_ns, info.st_ctime_ns)):
+            raise Refused('Copy source changed.')
         os.fchmod(target, stat.S_IMODE(info.st_mode) & 0o777)
         os.fsync(target)
         completed = True
@@ -463,7 +470,8 @@ def archive_create(home_fd, path, destination, job_id=None, paths=None):
                         opened = os.open(name, os.O_RDONLY | FILE, dir_fd=source_parent)
                         try:
                             actual = os.fstat(opened)
-                            if not stat.S_ISREG(actual.st_mode):
+                            if (not stat.S_ISREG(actual.st_mode) or
+                                    (actual.st_dev, actual.st_ino) != (item.st_dev, item.st_ino)):
                                 raise Refused('Archive contains an unsupported file.')
                             counters['bytes'] += actual.st_size
                             if counters['bytes'] > MAX_ARCHIVE_BYTES:
@@ -480,6 +488,12 @@ def archive_create(home_fd, path, destination, job_id=None, paths=None):
                                         raise Refused('ZIP output exceeds the size limit.')
                                 if source.tell() != actual.st_size:
                                     raise Refused('Archive source changed during compression.')
+                            finished = os.fstat(opened)
+                            if ((finished.st_size, finished.st_mtime_ns,
+                                 finished.st_ctime_ns) !=
+                                    (actual.st_size, actual.st_mtime_ns,
+                                     actual.st_ctime_ns)):
+                                raise Refused('Archive source changed during compression.')
                         finally:
                             os.close(opened)
                     else:

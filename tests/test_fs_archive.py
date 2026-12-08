@@ -107,6 +107,74 @@ class ArchiveTests(unittest.TestCase):
             self.request('fs-archive-extract', 'source.zip', 'unpacked')
         self.assertEqual((self.home / 'unpacked/source/nested/hello.txt').read_text(), 'hello')
 
+    def test_copy_refuses_same_size_source_change_and_removes_destination(self):
+        source = self.home / 'source.bin'
+        source.write_bytes(os.urandom(3 * 1024 * 1024))
+        original_read = os.read
+        changed = False
+
+        def changing_read(fd, size):
+            nonlocal changed
+            data = original_read(fd, size)
+            if not changed and len(data) == 1024 * 1024:
+                changed = True
+                before = source.stat()
+                with source.open('r+b') as handle:
+                    handle.seek(2 * 1024 * 1024)
+                    handle.write(b'changed' * 100)
+                os.utime(source, ns=(before.st_atime_ns,
+                                     before.st_mtime_ns + 5_000_000_000))
+            return data
+
+        with mock.patch.object(self.worker.os, 'read', side_effect=changing_read):
+            with self.assertRaisesRegex(self.worker.Refused, 'Copy source changed'):
+                self.request('fs-copy', 'source.bin', 'copy.bin')
+        self.assertTrue(changed)
+        self.assertFalse((self.home / 'copy.bin').exists())
+
+    def test_archive_refuses_same_size_source_change_and_removes_stage(self):
+        source = self.home / 'source.bin'
+        source.write_bytes(os.urandom(3 * 1024 * 1024))
+        original_fdopen = os.fdopen
+        changed = False
+
+        class ChangingSource:
+            def __init__(self, stream):
+                self.stream = stream
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return self.stream.__exit__(*args)
+
+            def read(self, size):
+                nonlocal changed
+                data = self.stream.read(size)
+                if not changed and data:
+                    changed = True
+                    before = source.stat()
+                    with source.open('r+b') as handle:
+                        handle.seek(2 * 1024 * 1024)
+                        handle.write(b'changed' * 100)
+                    os.utime(source, ns=(before.st_atime_ns,
+                                         before.st_mtime_ns + 5_000_000_000))
+                return data
+
+            def tell(self):
+                return self.stream.tell()
+
+        def changing_fdopen(fd, mode, *args, **kwargs):
+            stream = original_fdopen(fd, mode, *args, **kwargs)
+            return ChangingSource(stream) if mode == 'rb' else stream
+
+        with mock.patch.object(self.worker.os, 'fdopen', side_effect=changing_fdopen):
+            with self.assertRaisesRegex(self.worker.Refused, 'Archive source changed'):
+                self.request('fs-archive-create', 'source.bin', 'changed.zip')
+        self.assertTrue(changed)
+        self.assertFalse((self.home / 'changed.zip').exists())
+        self.assertEqual([item.name for item in self.home.iterdir()], ['source.bin'])
+
     def test_selected_files_and_folders_share_one_zip(self):
         (self.home / 'notes.txt').write_text('notes')
         folder = self.home / 'media'
