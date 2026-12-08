@@ -607,9 +607,11 @@ if ($role === 'reseller' && $selectedCustomer !== '') {
 <header class="app-header"><div class="top-bar"><div class="container top-bar-inner"><div class="top-bar-left"><a href="/" class="top-bar-logo" aria-label="Hestia Control Panel"><img src="/images/logo-header.svg" alt="Hestia" width="54" height="29"></a><div class="top-bar-usage"><div class="top-bar-usage-inner"><span class="top-bar-usage-item"><i class="fas fa-user" aria-hidden="true"></i> <span class="u-text-bold"><?= $escape($actor) ?></span></span><?php if ($selectedCustomer !== ''): ?><span class="top-bar-usage-item">/ <?= $escape($selectedCustomer) ?></span><?php endif; ?></div></div></div><div class="top-bar-right">
 <?php if ($role === 'reseller' && $selectedCustomer !== ''): ?>
 <nav class="top-bar-menu reseller-tools-nav" aria-label="Customer tools"><ul class="top-bar-menu-list reseller-tools-list">
-<?php foreach (['notifications' => ['Notices', 'fa-bell'], 'files' => ['Files', 'fa-folder-open'], 'account' => ['Account', 'fa-circle-user'], 'stats' => ['Statistics', 'fa-chart-line'], 'terminal' => ['Terminal', 'fa-terminal'], 'history' => ['History', 'fa-clock-rotate-left'], 'logins' => ['Logins', 'fa-user-clock']] as $tab => [$label, $icon]): ?>
+<?php foreach (['notifications' => ['Notices', 'fa-bell'], 'files' => ['Files', 'fa-folder-open'], 'terminal' => ['Terminal', 'fa-terminal'], 'account' => ['Account', 'fa-circle-user'], 'stats' => ['Statistics', 'fa-chart-line'], 'history' => ['History', 'fa-clock-rotate-left'], 'logins' => ['Logins', 'fa-user-clock']] as $tab => [$label, $icon]): ?>
 <li class="top-bar-menu-item"><a class="top-bar-menu-link <?= $activeTab === $tab ? 'active' : '' ?>" href="?customer=<?= rawurlencode($selectedCustomer) ?>&amp;view=<?= rawurlencode($tab) ?>" title="<?= $escape($label) ?>" aria-label="<?= $escape($label) ?> for <?= $escape($selectedCustomer) ?>" <?= $activeTab === $tab ? 'aria-current="page"' : '' ?>><i class="fas <?= $escape($icon) ?>" aria-hidden="true"></i></a></li>
-<?php endforeach; ?></ul></nav>
+<?php endforeach; ?>
+<?php if (($_SESSION['HIDE_DOCS'] ?? 'no') !== 'yes'): ?><li class="top-bar-menu-item"><a class="top-bar-menu-link" href="https://hestiacp.com/docs/" target="_blank" rel="noopener" title="Help" aria-label="Hestia help"><i class="fas fa-circle-question" aria-hidden="true"></i></a></li><?php endif; ?>
+</ul></nav>
 <?php endif; ?>
 <a class="top-bar-menu-link" href="/" title="Back to Hestia"><i class="fas fa-arrow-right-from-bracket" aria-hidden="true"></i><span class="u-hidden">Back to Hestia</span></a></div></div></div>
 <?php if ($role === 'reseller' && $selectedCustomer !== ''): ?>
