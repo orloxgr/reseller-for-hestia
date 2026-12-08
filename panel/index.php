@@ -587,29 +587,35 @@ if ($role === 'reseller' && $selectedCustomer !== '') {
 <style>
 .reseller-page{--rp-surface:var(--color-background,#fff);--rp-field:var(--color-background,#fff);--rp-border:color-mix(in srgb,var(--color-text,#777) 25%,transparent);font-family:var(--font-family,system-ui);font-size:.85rem;line-height:1.5;color:var(--color-text,#555);background:var(--color-background,#fff);margin:0;min-height:100vh}
 .reseller-page.reseller-theme-dark{--rp-surface:#454545;--rp-field:#454545;--rp-border:#606060}
-.reseller-topbar{background:var(--top-bar-background,#454545);box-shadow:var(--top-bar-box-shadow,0 2px 6px #0003);border-bottom:var(--top-bar-border-bottom,0);color:#fff}
-.reseller-topbar-inner{max-width:1024px;min-height:40px;margin:auto;padding:0 1rem;display:flex;align-items:center;gap:1.25rem}
-.reseller-topbar a{color:#fff}.reseller-topbar a:hover{color:#fff;text-decoration:underline}.reseller-topbar-logo{display:flex;align-items:center}.reseller-topbar-logo img{width:54px;height:29px}.reseller-topbar-back{margin-left:auto}
-.reseller-main{max-width:1024px;margin:2rem auto;padding:0 1rem 3rem}.reseller-main h1{margin:0 0 1.5rem;color:var(--color-text-heading,#444);font-size:1.7rem}.reseller-main h2{margin:0 0 1rem;color:var(--color-text-heading,#444);font-size:1.25rem}
-.reseller-main section{background:var(--rp-surface);border:1px solid var(--rp-border);border-radius:var(--border-radius-base,4px);box-shadow:0 1px 4px #0002;padding:1.25rem;margin:1.25rem 0;min-width:0;overflow-x:auto}
+.reseller-page .top-bar-usage{display:flex}.reseller-page .top-bar-menu-link{display:flex;align-items:center;min-height:40px;padding:0 .8rem;color:#fff}.reseller-page .top-bar-menu-link:hover{color:#fff}
+.reseller-main{width:100%;max-width:1024px;margin:2rem auto;padding:0 1rem 3rem}.reseller-main h1{margin:0 0 1.5rem;color:var(--color-text-heading,#444);font-size:1.4rem}.reseller-main h2{margin:0 0 1rem;color:var(--color-text-heading,#444);font-size:1.2rem}
+.reseller-main section{border-bottom:1px solid var(--rp-border);padding:1.25rem 0;margin:1.25rem 0;min-width:0;overflow-x:auto}
 .reseller-main form{display:flex;flex-wrap:wrap;gap:.65rem;align-items:end;margin:.6rem 0}.reseller-main label{display:flex;flex-direction:column;gap:.3rem;font-size:.9rem;min-width:0}
 .reseller-main label:has(> input[type="checkbox"]),.reseller-main label:has(> input[type="radio"]){flex-direction:row;align-items:center;align-self:center;gap:.45rem}.reseller-main label>input[type="checkbox"],.reseller-main label>input[type="radio"]{margin:0}
 .reseller-main .reseller-create-form{display:grid;grid-template-columns:repeat(4,minmax(0,1fr)) minmax(95px,.55fr) auto;align-items:end}.reseller-create-form label,.reseller-create-form input,.reseller-create-form select{width:100%}
 .reseller-main input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]),.reseller-main select,.reseller-main textarea{font:inherit;color:var(--color-text,#555);background:var(--rp-field);border:1px solid var(--rp-border);border-radius:var(--border-radius-base,4px);padding:.45rem .6rem;max-width:100%;box-sizing:border-box}
 .reseller-main input::placeholder,.reseller-main textarea::placeholder{color:var(--color-text,#777);opacity:.7}.reseller-main input:focus-visible,.reseller-main select:focus-visible,.reseller-main textarea:focus-visible,.reseller-main button:focus-visible,.reseller-main a:focus-visible{outline:2px solid var(--color-text-link,#326b9b);outline-offset:2px}
 .reseller-main button.button{font-family:inherit;min-width:0;min-height:36px;padding:.45rem .8rem}.reseller-main button:disabled{opacity:.55;cursor:not-allowed}
-.reseller-main table{width:100%;border-collapse:collapse}.reseller-main th,.reseller-main td{text-align:left;padding:.7rem;border-bottom:1px solid var(--rp-border);vertical-align:top}.reseller-main th{color:var(--color-text-heading,#444);font-weight:600}.reseller-main tbody tr:hover{background:color-mix(in srgb,var(--color-text,#777) 6%,transparent)}.reseller-main .actions{display:flex;flex-wrap:wrap;gap:.4rem;align-items:center}
+.reseller-main table{width:100%;border-collapse:collapse}.reseller-main th,.reseller-main td{text-align:left;padding:.7rem;border-bottom:1px solid var(--rp-border);vertical-align:top}.reseller-main th{color:var(--color-text-heading,#444);background:var(--rp-surface);font-weight:600}.reseller-main tbody tr:hover{background:color-mix(in srgb,var(--color-text,#777) 6%,transparent)}.reseller-main .actions{display:flex;flex-wrap:wrap;gap:.4rem;align-items:center}
 .reseller-main .notice{padding:.75rem 1rem;border-left:4px solid var(--alert-success-color,#5ea64c);background:color-mix(in srgb,var(--alert-success-color,#5ea64c) 12%,var(--color-background,#fff));border-radius:var(--border-radius-base,4px)}.reseller-main .notice.error{border-left-color:var(--alert-danger-color,#ec6c6c);background:color-mix(in srgb,var(--alert-danger-color,#ec6c6c) 12%,var(--color-background,#fff))}.reseller-main .muted{color:var(--color-text,#777)}.reseller-main details{margin:.5rem 0}.reseller-main summary{cursor:pointer}
+.reseller-primary-nav .main-menu-list{display:flex;flex-wrap:nowrap;justify-content:space-between;overflow-x:auto}.reseller-primary-nav .main-menu-item{flex:1 0 0;min-width:130px}.reseller-primary-nav .main-menu-item-link{box-sizing:border-box;min-height:112px}.reseller-primary-nav .main-menu-stats{margin-top:.5rem}
 .reseller-tabs{display:flex;flex-wrap:wrap;gap:.35rem;border-bottom:1px solid var(--rp-border);padding-bottom:.5rem}.reseller-tabs a{display:inline-block;padding:.45rem .7rem;border-radius:var(--border-radius-base,4px);white-space:nowrap}.reseller-tabs a[aria-current="page"]{color:var(--color-text-link-hover,#c36);background:color-mix(in srgb,var(--color-text-link-hover,#c36) 12%,transparent);font-weight:600}
 .reseller-customer-header .reseller-back{display:inline-block;margin-bottom:.75rem}.reseller-customer-header h2{margin-bottom:1rem}
 @media(max-width:900px){.reseller-main .reseller-create-form{grid-template-columns:repeat(2,minmax(0,1fr))}}
-@media(max-width:640px){.reseller-topbar-inner{gap:.65rem}.reseller-main{margin:1rem auto}.reseller-main section{padding:1rem}.reseller-main th,.reseller-main td{padding:.55rem}.reseller-tabs{flex-wrap:nowrap;overflow-x:auto}.reseller-main .reseller-create-form{grid-template-columns:1fr}}
+@media(max-width:640px){.reseller-main{margin:1rem auto}.reseller-main th,.reseller-main td{padding:.55rem}.reseller-tabs{flex-wrap:nowrap;overflow-x:auto}.reseller-primary-nav .main-menu-item{min-width:92px}.reseller-primary-nav .main-menu-item-link{min-height:80px}.reseller-primary-nav .main-menu-stats{display:none}.reseller-main .reseller-create-form{grid-template-columns:1fr}}
 .terminal-screen{height:420px;background:#10151d;padding:.5rem;overflow:hidden}.terminal-screen .xterm{height:100%;position:relative;cursor:text;user-select:none}.terminal-screen .xterm-helpers{position:absolute;top:0;z-index:5}.terminal-screen .xterm-helper-textarea{position:absolute;left:-9999em;top:0;width:0;height:0;margin:0;padding:0;border:0;opacity:0;resize:none;overflow:hidden}.terminal-screen .xterm-viewport{position:absolute;inset:0;overflow-y:scroll;background:#10151d}.terminal-screen .xterm-screen{position:relative}.terminal-screen .xterm-screen canvas{position:absolute;top:0;left:0}.terminal-screen .xterm-char-measure-element{position:absolute;left:-9999em;top:0;visibility:hidden}.terminal-screen .xterm-accessibility:not(.debug),.terminal-screen .xterm-message{position:absolute;inset:0;z-index:10;color:transparent;pointer-events:none}.terminal-screen .live-region{position:absolute;left:-9999px;width:1px;height:1px;overflow:hidden}
 </style>
 </head>
-<body class="reseller-page <?= (!empty($_SESSION['userTheme']) ? $_SESSION['userTheme'] : ($_SESSION['THEME'] ?? '')) === 'dark' ? 'reseller-theme-dark' : '' ?>">
-<header class="reseller-topbar"><div class="reseller-topbar-inner"><a class="reseller-topbar-logo" href="/" aria-label="Hestia Control Panel"><img src="/images/logo-header.svg" alt="Hestia" width="54" height="29"></a><span>Reseller</span><a class="reseller-topbar-back" href="/">Back to Hestia</a></div></header>
-<main class="reseller-main">
+<body class="app reseller-page <?= (!empty($_SESSION['userTheme']) ? $_SESSION['userTheme'] : ($_SESSION['THEME'] ?? '')) === 'dark' ? 'reseller-theme-dark' : '' ?>">
+<header class="app-header"><div class="top-bar"><div class="container top-bar-inner"><div class="top-bar-left"><a href="/" class="top-bar-logo" aria-label="Hestia Control Panel"><img src="/images/logo-header.svg" alt="Hestia" width="54" height="29"></a><div class="top-bar-usage"><div class="top-bar-usage-inner"><span class="top-bar-usage-item"><i class="fas fa-user" aria-hidden="true"></i> <span class="u-text-bold"><?= $escape($actor) ?></span></span><?php if ($selectedCustomer !== ''): ?><span class="top-bar-usage-item">/ <?= $escape($selectedCustomer) ?></span><?php endif; ?></div></div></div><div class="top-bar-right"><a class="top-bar-menu-link" href="/" title="Back to Hestia"><i class="fas fa-arrow-right-from-bracket" aria-hidden="true"></i><span class="u-hidden">Back to Hestia</span></a></div></div></div>
+<?php if ($role === 'reseller' && $selectedCustomer !== ''): ?>
+<nav class="main-menu reseller-primary-nav" aria-label="Customer services"><div class="container"><ul class="main-menu-list">
+<?php foreach (['web' => ['WEB', 'fa-earth-americas', 'Domains'], 'dns' => ['DNS', 'fa-book-atlas', 'Zones'], 'mail' => ['MAIL', 'fa-envelopes-bulk', 'Domains'], 'db' => ['DB', 'fa-database', 'Databases'], 'cron' => ['CRON', 'fa-clock', 'Jobs'], 'backup' => ['BACKUP', 'fa-file-zipper', 'Backups']] as $tab => [$label, $icon, $caption]): if (empty($services[$tab])) continue; ?>
+<li class="main-menu-item"><a class="main-menu-item-link <?= $activeTab === $tab ? 'active' : '' ?>" href="?customer=<?= rawurlencode($selectedCustomer) ?>&amp;view=<?= rawurlencode($tab) ?>" <?= $activeTab === $tab ? 'aria-current="page"' : '' ?>><p class="main-menu-item-label"><?= $escape($label) ?><i class="fas <?= $escape($icon) ?>" aria-hidden="true"></i></p><ul class="main-menu-stats"><li><?= $escape($caption) ?></li></ul></a></li>
+<?php endforeach; ?></ul></div></nav>
+<?php endif; ?>
+</header>
+<main class="app-content reseller-main">
 <h1>Reseller for Hestia</h1>
 <?php if ($message): ?><p class="notice"><?= $escape($message) ?></p><?php endif; ?>
 <?php if ($failure): ?><p class="notice error"><?= $escape($failure) ?></p><?php endif; ?>
@@ -690,8 +696,8 @@ if ($role === 'reseller' && $selectedCustomer !== '') {
 </tbody></table></section>
 <?php endif; ?>
 <?php if ($selectedCustomer !== ''): ?>
-<section class="reseller-customer-header"><a class="reseller-back" href="/plugins/reseller/">← Customers</a><h2><?= $escape($selectedCustomer) ?></h2><nav class="reseller-tabs" aria-label="Customer resources">
-<?php foreach (['account' => 'Account', 'web' => 'WEB', 'dns' => 'DNS', 'mail' => 'MAIL', 'db' => 'DB', 'cron' => 'CRON', 'backup' => 'BACKUP', 'files' => 'Files', 'terminal' => 'Terminal', 'stats' => 'Statistics', 'history' => 'History', 'logins' => 'Logins', 'notifications' => 'Notices'] as $tab => $label): if (!in_array($tab, ['account', 'files', 'terminal', 'stats', 'history', 'logins', 'notifications'], true) && empty($services[$tab])) continue; ?>
+<section class="reseller-customer-header"><a class="reseller-back" href="/plugins/reseller/">← Customers</a><h2><?= $escape($selectedCustomer) ?></h2><nav class="reseller-tabs" aria-label="Customer tools">
+<?php foreach (['account' => 'Account', 'files' => 'Files', 'terminal' => 'Terminal', 'stats' => 'Statistics', 'history' => 'History', 'logins' => 'Logins', 'notifications' => 'Notices'] as $tab => $label): ?>
 <a href="?customer=<?= rawurlencode($selectedCustomer) ?>&amp;view=<?= rawurlencode($tab) ?>" <?= $activeTab === $tab ? 'aria-current="page"' : '' ?>><?= $escape($label) ?></a>
 <?php endforeach; ?></nav></section>
 <?php if ($resources !== null):
@@ -733,4 +739,6 @@ endif; ?>
 <?php endif; ?>
 <?php endif; ?>
 <?php endif; ?>
-</main></body></html>
+</main>
+<?php require $root . '/web/templates/includes/app-footer.php'; ?>
+</body></html>
