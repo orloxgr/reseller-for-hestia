@@ -271,6 +271,27 @@ class UninstallTests(unittest.TestCase):
 
     @unittest.skipUnless(os.name == 'posix' and os.geteuid() == 0,
                          'Linux installer and symlink boundary required')
+    def test_failed_install_preserves_foreign_route_content(self):
+        self.prepare_fresh_install_failure()
+        foreign = self.paths['ROUTE'] / 'foreign.php'
+
+        def fake_run(args, *unused, **kwargs):
+            if args[0] == '/usr/sbin/visudo':
+                foreign.write_text('<?php echo "foreign";\n')
+                raise subprocess.CalledProcessError(1, args)
+            return subprocess.CompletedProcess(args, 0, stdout='', stderr='')
+
+        with patch.object(manage.pwd, 'getpwnam',
+                          return_value=types.SimpleNamespace(pw_name='hestiaweb')):
+            with patch.object(manage.subprocess, 'run', side_effect=fake_run):
+                with self.assertRaisesRegex(RuntimeError, 'addon files changed'):
+                    manage.install()
+        self.assertEqual(foreign.read_text(), '<?php echo "foreign";\n')
+        self.assertTrue(self.paths['ACTIVE'].is_symlink())
+        self.assertTrue((self.native / 'user.conf').exists())
+
+    @unittest.skipUnless(os.name == 'posix' and os.geteuid() == 0,
+                         'Linux installer and symlink boundary required')
     def test_failed_opcache_invalidation_keeps_both_releases_available(self):
         hestia = self.paths['HESTIA']
         for name in ('web/inc/main.php', 'web/templates/includes/js.php', 'bin/v-add-user'):

@@ -86,10 +86,13 @@ def check_release(release):
 
 
 def check_file(path, prefix, expected=None):
-    if path.is_symlink() or (path.exists() and
-                             (not path.is_file() or
-                              not (content := path.read_text(encoding='utf-8')).startswith(prefix) or
-                              (expected is not None and content != expected))):
+    if path.is_symlink() or (path.exists() and not path.is_file()):
+        raise RuntimeError(f'Refusing unmanaged file: {path}')
+    if not path.exists():
+        return
+    content = path.read_text(encoding='utf-8')
+    accepted = expected if isinstance(expected, tuple) else (expected,)
+    if not content.startswith(prefix) or (expected is not None and content not in accepted):
         raise RuntimeError(f'Refusing unmanaged file: {path}')
 
 
@@ -154,6 +157,34 @@ def command_text():
 
 def sudo_text():
     return '# Managed by ' + ID + '\nhestiaweb ALL=(root) NOPASSWD: ' + str(COMMAND) + '\n'
+
+
+def check_rollback_targets(release, old, previous_assets):
+    """Refuse to replace or remove content introduced during a failed install."""
+    check_release(release)
+    if old is not None:
+        check_release(old)
+    check_file(COMMAND, '#!/bin/sh\n# Managed by ' + ID + '\n', command_text())
+    check_file(SUDOERS, '# Managed by ' + ID + '\n', sudo_text())
+    menus = [(release / 'panel/menu.js').read_text(encoding='utf-8')]
+    if old is not None:
+        menus.append((old / 'panel/menu.js').read_text(encoding='utf-8'))
+    check_file(MENU, '// Managed by ' + ID + '\n', tuple(menus))
+    if not ROUTE.exists():
+        return
+    if not owned_dir(ROUTE):
+        raise RuntimeError(f'Refusing unmanaged directory: {ROUTE}')
+    unexpected = {item.name for item in ROUTE.iterdir()} - {MARKER, 'index.php', *ASSETS}
+    if unexpected:
+        raise RuntimeError(f'Refusing unexpected file in addon route: {ROUTE}')
+    routes = (route_text(release), route_text(old)) if old is not None else (route_text(release),)
+    check_file(ROUTE / 'index.php', '<?php\n// Managed by ' + ID + '\n', routes)
+    for name in ASSETS:
+        current = ('// Managed by ' + ID + '\n' +
+                   (release / 'panel' / name).read_text(encoding='utf-8'))
+        previous = previous_assets[name]
+        accepted = (current, previous) if previous is not None else (current,)
+        check_file(ROUTE / name, '// Managed by ' + ID + '\n', accepted)
 
 
 def invalidate_panel_route():
@@ -405,6 +436,10 @@ def _install_locked():
     except Exception:
         rollback_invalidation_needed = False
         if ACTIVE.is_symlink() and ACTIVE.resolve() == release:
+            try:
+                check_rollback_targets(release, old, previous_assets)
+            except (OSError, RuntimeError) as exc:
+                raise RuntimeError('Install failed and addon files changed; review them before retrying.') from exc
             if old is not None and old.is_dir():
                 restore = ACTIVE.with_name('.reseller-for-hestia-restore-' + secrets.token_hex(5))
                 restore.symlink_to(old, target_is_directory=True)
@@ -421,10 +456,7 @@ def _install_locked():
                     write(MENU, (old / 'panel/menu.js').read_text(encoding='utf-8'), 0o644)
             else:
                 ACTIVE.unlink()
-                for path, prefix in ((MENU, '// Managed by ' + ID + '\n'),
-                                     (COMMAND, '#!/bin/sh\n# Managed by ' + ID + '\n'),
-                                     (SUDOERS, '# Managed by ' + ID + '\n')):
-                    check_file(path, prefix)
+                for path in (MENU, COMMAND, SUDOERS):
                     path.unlink(missing_ok=True)
                 if ROUTE.exists() and owned_dir(ROUTE):
                     shutil.rmtree(ROUTE)
