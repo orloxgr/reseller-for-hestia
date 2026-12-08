@@ -60,4 +60,6 @@ Run the local checks with:
 python3 -m unittest discover -s tests -p 'test_*.py' -v
 ```
 
+Maintainers can build the reproducible source archive and SHA-256 file with `python3 tools/build_release.py` from a Git checkout. The builder refuses untracked source files so local work is not included accidentally.
+
 Licensed under GPL-3.0-or-later.
