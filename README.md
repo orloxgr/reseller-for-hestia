@@ -20,7 +20,7 @@ The addon checks customer ownership and package policy on each privileged reques
 
 ## Install
 
-Requires a local HestiaCP installation, Python 3, Git and root access. Tested with HestiaCP 1.10.9 and 1.10.10. On a test server:
+Requires a local HestiaCP installation, Python 3, Git and root access. This candidate was tested with HestiaCP 1.10.10. On a test server:
 
 ```sh
 bash -o pipefail -c 'curl -fsSL https://raw.githubusercontent.com/orloxgr/reseller-for-hestia/v0.1.9/tools/bootstrap.sh | sudo sh -s -- install v0.1.9'
@@ -38,6 +38,8 @@ Sign in to Hestia as an administrator, open **Reseller**, create a reseller and 
 bash -o pipefail -c 'curl -fsSL https://raw.githubusercontent.com/orloxgr/reseller-for-hestia/v0.1.9/tools/bootstrap.sh | sudo sh -s -- upgrade v0.1.9'
 ```
 
+When upgrading from the old Files screen, the installer checks for active file jobs and cleans interrupted staging with the previous release before switching. After a successful switch, it removes that release and its custom file worker.
+
 ## Uninstall
 
 ```sh
@@ -48,7 +50,7 @@ Uninstall removes the addon code, route, assets, menu entry, sudo rule, state an
 
 ## Current limits
 
-- The customer File Manager requires Hestia's installed FileGator and working local SFTP. On the tested FileGator 7.16.9 installation, an SSH server offering only an Ed25519 host key could not connect; adding a standard RSA host key resolved it.
+- The customer File Manager follows Hestia's administrator `FILE_MANAGER` setting and requires the installed FileGator and working local SFTP. On the tested FileGator 7.16.9 installation, an SSH server offering only an Ed25519 host key could not connect; adding a standard RSA host key resolved it.
 - Database SQL export requires private mount namespace support from `unshare` and `mount`.
 - Verify remote FTP backup uploads on hosts that confine Hestia's FTP client with AppArmor; Hestia can list a remote backup even when an upload fails.
 - WEB Let's Encrypt issuance passed through a temporary public ACME-only tunnel on an isolated Hestia lab. MAIL issuance and a direct public-DNS test remain. B2 and legacy Google backup providers also need real-provider tests.
