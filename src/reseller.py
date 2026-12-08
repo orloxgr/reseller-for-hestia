@@ -46,6 +46,8 @@ SMTP_USER = re.compile(r'^(?:[A-Za-z0-9._-]+|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[
 DNS_RECORD_TYPES = ('A', 'AAAA', 'CAA', 'CNAME', 'DNSKEY', 'DS', 'IPSECKEY',
                     'KEY', 'MX', 'NS', 'PTR', 'SPF', 'SRV', 'TLSA', 'TXT')
 ARCHIVE_ACTIONS = ('fs-archive-create', 'fs-archive-extract')
+BATCH_ACTIONS = ('fs-batch-copy', 'fs-batch-move', 'fs-batch-delete')
+FILE_JOB_ACTIONS = (*ARCHIVE_ACTIONS, *BATCH_ACTIONS)
 ARCHIVE_ID = re.compile(r'^[a-f0-9]{32}$')
 RESTIC_ID = re.compile(r'^[a-f0-9]{64}$')
 RESOURCE_FIELDS = {
@@ -264,7 +266,8 @@ class Service:
                 reseller TEXT NOT NULL,
                 customer TEXT NOT NULL,
                 identity TEXT NOT NULL,
-                action TEXT NOT NULL CHECK(action IN ('fs-archive-create', 'fs-archive-extract')),
+                action TEXT NOT NULL CHECK(action IN ('fs-archive-create', 'fs-archive-extract',
+                                                     'fs-batch-copy', 'fs-batch-move', 'fs-batch-delete')),
                 path TEXT NOT NULL,
                 destination TEXT NOT NULL,
                 status TEXT NOT NULL CHECK(status IN ('queued', 'running', 'done', 'failed')),
@@ -303,6 +306,30 @@ class Service:
         archive_columns = {row['name'] for row in self.db.execute('PRAGMA table_info(archive_jobs)')}
         if 'paths_json' not in archive_columns:
             self.db.execute('ALTER TABLE archive_jobs ADD COLUMN paths_json TEXT')
+        archive_schema = self.db.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='archive_jobs'").fetchone()['sql']
+        if 'fs-batch-copy' not in archive_schema:
+            self.db.execute('BEGIN IMMEDIATE')
+            try:
+                self.db.execute('''CREATE TABLE archive_jobs_upgrade (
+                    id TEXT PRIMARY KEY, reseller TEXT NOT NULL, customer TEXT NOT NULL,
+                    identity TEXT NOT NULL,
+                    action TEXT NOT NULL CHECK(action IN ('fs-archive-create', 'fs-archive-extract',
+                                                         'fs-batch-copy', 'fs-batch-move', 'fs-batch-delete')),
+                    path TEXT NOT NULL, destination TEXT NOT NULL,
+                    status TEXT NOT NULL CHECK(status IN ('queued', 'running', 'done', 'failed')),
+                    message TEXT NOT NULL DEFAULT '', pid INTEGER,
+                    created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, paths_json TEXT
+                )''')
+                self.db.execute('INSERT INTO archive_jobs_upgrade '
+                                '(id,reseller,customer,identity,action,path,destination,status,message,pid,created_at,updated_at,paths_json) '
+                                'SELECT id,reseller,customer,identity,action,path,destination,status,message,pid,created_at,updated_at,paths_json '
+                                'FROM archive_jobs')
+                self.db.execute('DROP TABLE archive_jobs')
+                self.db.execute('ALTER TABLE archive_jobs_upgrade RENAME TO archive_jobs')
+                self.db.execute('COMMIT')
+            except Exception:
+                self.db.execute('ROLLBACK')
+                raise
         os.chmod(path, 0o600)
 
     def account(self, username, role=None):
@@ -3093,16 +3120,18 @@ class Service:
     def files(self, actor, request, upload_source_fd=None, archive_job_id=None):
         action = request.get('action')
         allowed = ('fs-list', 'fs-search', 'fs-read', 'fs-write', 'fs-create', 'fs-mkdir', 'fs-delete', 'fs-delete-tree', 'fs-chmod',
-                   'fs-upload', 'fs-move', 'fs-copy', 'fs-archive-create', 'fs-archive-extract')
-        if action not in allowed and not (action == 'fs-archive-cleanup' and archive_job_id is not None):
+                   'fs-upload', 'fs-move', 'fs-copy', 'fs-archive-create', 'fs-archive-extract',
+                   'fs-batch-preflight', *BATCH_ACTIONS)
+        if action not in allowed and not (action in ('fs-archive-cleanup', 'fs-batch-cleanup') and archive_job_id is not None):
             raise Refused('Unknown file operation.')
         if archive_job_id is not None:
             identifier(archive_job_id, ARCHIVE_ID, 'archive job')
-            if action not in (*ARCHIVE_ACTIONS, 'fs-archive-cleanup'):
+            if action not in (*FILE_JOB_ACTIONS, 'fs-archive-cleanup', 'fs-batch-cleanup'):
                 raise Refused('Invalid archive worker action.')
         username, account, home_fd = self._file_context(actor, request)
         worker_request = {'home_fd': home_fd, 'action': action, 'path': request.get('path'),
                           'paths': request.get('paths'),
+                          'batch_action': request.get('batch_action'),
                           'content': request.get('content'), 'confirm': request.get('confirm'),
                           'destination': request.get('destination'), 'mode': request.get('mode'),
                           'page': request.get('page', 0), 'query': request.get('query')}
@@ -3137,8 +3166,8 @@ class Service:
             os.setgid(account.pw_gid)
             os.setuid(account.pw_uid)
 
-        if action.startswith('fs-archive-'):
-            worker_timeout = 600 if action == 'fs-archive-cleanup' else 3600
+        if action.startswith('fs-archive-') or action in (*BATCH_ACTIONS, 'fs-batch-cleanup'):
+            worker_timeout = 600 if action in ('fs-archive-cleanup', 'fs-batch-cleanup') else 3600
         elif action == 'fs-search':
             worker_timeout = 120
         elif action in ('fs-upload', 'fs-copy', 'fs-delete-tree'):
@@ -3200,10 +3229,17 @@ class Service:
         return False
 
     def _archive_cleanup(self, row):
+        if row['action'] in BATCH_ACTIONS and row['action'] != 'fs-batch-copy':
+            return dict(cleaned=False)
         current = self.db.execute('SELECT identity,reseller FROM customers WHERE username=?',
                                   (row['customer'],)).fetchone()
         if current is None or current['identity'] != row['identity']:
             raise Refused('Archive staging needs administrator review after account change.')
+        if row['action'] == 'fs-batch-copy':
+            return self.files(current['reseller'], dict(action='fs-batch-cleanup',
+                                                    customer=row['customer'],
+                                                    destination=row['destination']),
+                              archive_job_id=row['id'])
         return self.files(current['reseller'], dict(action='fs-archive-cleanup',
                                                 customer=row['customer'],
                                                 destination=row['destination'],
@@ -3219,11 +3255,13 @@ class Service:
             if missing:
                 if self._archive_worker_alive(row):
                     continue
-                message = 'Archive worker stopped.'
-                try:
-                    self._archive_cleanup(row)
-                except (Refused, OSError, subprocess.TimeoutExpired):
-                    message = 'Archive worker stopped; staging needs administrator review.'
+                message = ('File job stopped; completed items may remain.'
+                           if row['action'] in BATCH_ACTIONS else 'Archive worker stopped.')
+                if row['status'] == 'running':
+                    try:
+                        self._archive_cleanup(row)
+                    except (Refused, OSError, subprocess.TimeoutExpired):
+                        message = 'File job stopped; staging needs administrator review.'
                 self.db.execute("UPDATE archive_jobs SET status='failed', message=?, updated_at=? WHERE id=? AND status=?",
                                 (message, now, row['id'], row['status']))
 
@@ -3233,12 +3271,12 @@ class Service:
 
     def archive_start(self, actor, request):
         action = request.get('action')
-        if action not in ARCHIVE_ACTIONS:
-            raise Refused('Unknown archive operation.')
+        if action not in FILE_JOB_ACTIONS:
+            raise Refused('Unknown file job operation.')
         customer = identifier(request.get('customer'), USER, 'customer')
         paths = request.get('paths')
         if paths is not None:
-            if action != 'fs-archive-create' or not isinstance(paths, list) or not 1 <= len(paths) <= 100:
+            if action not in ('fs-archive-create', *BATCH_ACTIONS) or not isinstance(paths, list) or not 1 <= len(paths) <= 100:
                 raise Refused('Select between 1 and 100 files or folders.')
             paths = [file_path(value) for value in paths]
             if len(set(paths)) != len(paths) or len({value.rpartition('/')[0] for value in paths}) != 1:
@@ -3247,8 +3285,23 @@ class Service:
                 raise Refused('Selected file paths are too long.')
             path = paths[0]
         else:
+            if action in BATCH_ACTIONS:
+                raise Refused('Select files or folders for this job.')
             path = file_path(request.get('path'))
-        destination = file_path(request.get('destination'))
+        if action in BATCH_ACTIONS:
+            if action == 'fs-batch-delete':
+                if request.get('confirm') != 'DELETE SELECTED':
+                    raise Refused('Batch deletion confirmation does not match.')
+                destination = ''
+            else:
+                target_folder = request.get('target_folder')
+                if not isinstance(target_folder, str):
+                    raise Refused('Choose a destination folder.')
+                destination = file_path(target_folder) if target_folder else ''
+            self.files(actor, dict(action='fs-batch-preflight', customer=customer,
+                                   paths=paths, destination=destination, batch_action=action))
+        else:
+            destination = file_path(request.get('destination'))
         _, _, home_fd = self._file_context(actor, request)
         os.close(home_fd)
         identity = self.db.execute('SELECT identity FROM customers WHERE username=? AND reseller=?',
@@ -3339,10 +3392,13 @@ class Service:
                                        (row['customer'], row['reseller'])).fetchone()['identity']
             if identity != row['identity']:
                 raise Refused('Customer access changed.')
-            self.files(row['reseller'], dict(action=row['action'], customer=row['customer'],
+            completed = self.files(row['reseller'], dict(action=row['action'], customer=row['customer'],
                                              path=row['path'], destination=row['destination'],
-                                             paths=json.loads(row['paths_json']) if row['paths_json'] is not None else None),
+                                             paths=json.loads(row['paths_json']) if row['paths_json'] is not None else None,
+                                             confirm='DELETE SELECTED' if row['action'] == 'fs-batch-delete' else None),
                        archive_job_id=job_id)
+            if row['action'] in BATCH_ACTIONS:
+                message = f"{completed['completed']} items processed."
         except Refused as exc:
             status, message = 'failed', str(exc)
         except (OSError, ValueError, TypeError, subprocess.TimeoutExpired, sqlite3.Error):
@@ -4311,7 +4367,8 @@ class Service:
                         raise Refused('Destination customer limit reached.')
                     for job in self.db.execute('SELECT * FROM archive_jobs WHERE customer=? AND reseller=?',
                                                (username, source)).fetchall():
-                        self._archive_cleanup(job)
+                        if 'staging needs administrator review' in job['message'].lower():
+                            raise Refused('Archive staging needs administrator review before transfer.')
                     self.db.execute('DELETE FROM archive_jobs WHERE customer=? AND reseller=?',
                                     (username, source))
                     for job in self.db.execute('SELECT id FROM database_export_jobs WHERE customer=? AND reseller=?',
@@ -4360,7 +4417,7 @@ class Service:
         if action in ('fs-list', 'fs-search', 'fs-read', 'fs-write', 'fs-create', 'fs-mkdir', 'fs-delete', 'fs-delete-tree', 'fs-chmod',
                       'fs-upload', 'fs-move', 'fs-copy'):
             return self.files(actor, request)
-        if action in ARCHIVE_ACTIONS:
+        if action in FILE_JOB_ACTIONS:
             return self.archive_start(actor, request)
         if action == 'fs-archive-jobs':
             return self.archive_jobs(actor, request)

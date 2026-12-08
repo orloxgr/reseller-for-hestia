@@ -46,13 +46,19 @@ $parentPath = str_contains($filePath, '/') ? substr($filePath, 0, (int) strrpos(
 <?php if ($page > 0): ?><a href="<?= $pageLink ?>&amp;page=<?= $page - 1 ?>">Previous</a><?php endif; ?>
 <?php if (($page + 1) * $pageSize < $total): ?><a href="<?= $pageLink ?>&amp;page=<?= $page + 1 ?>">Next</a><?php endif; ?>
 </nav><?php endif; ?>
-<form id="reseller-archive-selection" method="post" action="<?= $current ?>"><input type="hidden" name="token" value="<?= $escape($token) ?>"><input type="hidden" name="action" value="fs-archive-create"><input type="hidden" name="customer" value="<?= $escape($selectedCustomer) ?>"><label>ZIP destination within home<input name="destination" value="<?= $escape($filePath === '' ? 'selected.zip' : $filePath . '/selected.zip') ?>" required></label><button <?= $readOnly ? 'disabled' : '' ?>>Create ZIP from selected items</button><small>Choose up to 100 files or folders from this page.</small></form>
+<form id="reseller-file-selection" method="post" action="<?= $current ?>">
+<input type="hidden" name="token" value="<?= $escape($token) ?>"><input type="hidden" name="customer" value="<?= $escape($selectedCustomer) ?>">
+<p>Choose up to 100 files or folders from this page.</p>
+<label>ZIP destination within home<input name="destination" value="<?= $escape($filePath === '' ? 'selected.zip' : $filePath . '/selected.zip') ?>"></label><button name="action" value="fs-archive-create" <?= $readOnly ? 'disabled' : '' ?>>Create ZIP</button>
+<label>Copy or move to folder within home (blank means home)<input name="target_folder" placeholder="web/example.com/public_html/other"></label><button name="action" value="fs-batch-copy" <?= $readOnly ? 'disabled' : '' ?>>Copy selected</button><button name="action" value="fs-batch-move" <?= $readOnly ? 'disabled' : '' ?>>Move selected</button>
+<label>To permanently delete the selected files and folders with all contents, type DELETE SELECTED<input name="confirm"></label><button name="action" value="fs-batch-delete" <?= $readOnly ? 'disabled' : '' ?>>Delete selected</button>
+</form>
 <table><thead><tr><th>Select</th><th>Name</th><th>Type</th><th>Size</th><th>Mode</th><th>Actions</th></tr></thead><tbody>
 <?php foreach (($files['entries'] ?? []) as $entry): if (!is_array($entry) || !is_string($entry['name'] ?? null)) continue;
     $name = $entry['name'];
     $path = $filePath === '' ? $name : $filePath . '/' . $name;
     $kind = $entry['kind'] ?? 'other'; ?>
-<tr><td><?php if (in_array($kind, ['directory', 'file'], true)): ?><input type="checkbox" form="reseller-archive-selection" name="paths[]" value="<?= $escape($path) ?>" aria-label="Select <?= $escape($name) ?>" <?= $readOnly ? 'disabled' : '' ?>><?php endif; ?></td><td><?= $escape($name) ?></td><td><?= $escape($kind) ?></td><td><?= $escape($entry['size'] ?? '') ?></td><td><?= $escape($entry['mode'] ?? '') ?></td><td>
+<tr><td><?php if (in_array($kind, ['directory', 'file'], true)): ?><input type="checkbox" form="reseller-file-selection" name="paths[]" value="<?= $escape($path) ?>" aria-label="Select <?= $escape($name) ?>" <?= $readOnly ? 'disabled' : '' ?>><?php endif; ?></td><td><?= $escape($name) ?></td><td><?= $escape($kind) ?></td><td><?= $escape($entry['size'] ?? '') ?></td><td><?= $escape($entry['mode'] ?? '') ?></td><td>
 <?php if ($kind === 'directory'): ?><a href="<?= $base ?>&amp;path=<?= rawurlencode($path) ?>">Open</a><?php endif; ?>
 <?php if ($kind === 'file'): ?><a href="<?= $current ?>&amp;file=<?= rawurlencode($path) ?>">Edit</a> · <a href="<?= $current ?>&amp;download=<?= rawurlencode($path) ?>">Download</a><?php if (preg_match('/\.(png|jpe?g|gif|webp)$/i', $name)): ?> · <a href="<?= $current ?>&amp;preview=<?= rawurlencode($path) ?>" target="_blank" rel="noopener noreferrer">Preview</a><?php endif; ?><?php endif; ?>
 <?php if (in_array($kind, ['directory', 'file'], true)): ?>
@@ -71,9 +77,14 @@ $parentPath = str_contains($filePath, '/') ? substr($filePath, 0, (int) strrpos(
 </td></tr>
 <?php endforeach; ?>
 </tbody></table></section>
-<section id="reseller-archive-jobs" data-url="<?= $escape('?format=archive-jobs&customer=' . rawurlencode($selectedCustomer)) ?>"><h2>ZIP jobs</h2>
-<?php if (empty($archiveJobs['ok'])): ?><p class="notice error"><?= $escape($archiveJobs['error'] ?? 'ZIP status is unavailable.') ?></p>
-<?php else: ?><ol><?php foreach (($archiveJobs['jobs'] ?? []) as $job): ?><li><?= $escape(($job['action'] ?? '') === 'fs-archive-create' ? 'Create ZIP' : 'Extract ZIP') ?>: <?= $escape($job['destination'] ?? '') ?> — <?= $escape($job['status'] ?? '') ?><?= !empty($job['message']) ? ': ' . $escape($job['message']) : '' ?></li><?php endforeach; ?></ol><?php endif; ?>
+<section id="reseller-archive-jobs" data-url="<?= $escape('?format=archive-jobs&customer=' . rawurlencode($selectedCustomer)) ?>"><h2>File jobs</h2>
+<?php if (empty($archiveJobs['ok'])): ?><p class="notice error"><?= $escape($archiveJobs['error'] ?? 'File job status is unavailable.') ?></p>
+<?php else: ?><ol><?php foreach (($archiveJobs['jobs'] ?? []) as $job):
+    $jobLabel = ['fs-archive-create' => 'Create ZIP', 'fs-archive-extract' => 'Extract ZIP',
+                 'fs-batch-copy' => 'Copy selected', 'fs-batch-move' => 'Move selected',
+                 'fs-batch-delete' => 'Delete selected'][$job['action'] ?? ''] ?? 'File job';
+    $jobTarget = ($job['action'] ?? '') === 'fs-batch-delete' ? ($job['path'] ?? '') : (($job['destination'] ?? '') ?: 'home');
+?><li><?= $escape($jobLabel) ?>: <?= $escape($jobTarget) ?> — <?= $escape($job['status'] ?? '') ?><?= !empty($job['message']) ? ': ' . $escape($job['message']) : '' ?></li><?php endforeach; ?></ol><?php endif; ?>
 <p><a href="<?= $current ?>">Refresh files</a></p></section>
 <script src="/plugins/reseller/archive-jobs.js" defer></script>
 <section><h2>Create folder</h2><form method="post" action="<?= $current ?>"><input type="hidden" name="token" value="<?= $escape($token) ?>"><input type="hidden" name="action" value="fs-mkdir"><input type="hidden" name="customer" value="<?= $escape($selectedCustomer) ?>"><label>Path within home<input name="path" placeholder="web/example.com/public_html/assets" required></label><button <?= $readOnly ? 'disabled' : '' ?>>Create</button></form></section>

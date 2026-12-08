@@ -137,10 +137,17 @@ def cleanup_archive_staging():
         for row in service.db.execute('SELECT * FROM archive_jobs').fetchall():
             if service._archive_alive(row) or service._archive_worker_alive(row):
                 raise RuntimeError('Archive operation is still running.')
-            try:
-                service._archive_cleanup(row)
-            except (module.Refused, OSError, subprocess.TimeoutExpired) as exc:
-                raise RuntimeError('Archive staging needs administrator review before install or uninstall.') from exc
+            if row['status'] in ('done', 'failed'):
+                if 'staging needs administrator review' in row['message'].lower():
+                    raise RuntimeError('Archive staging needs administrator review before install or uninstall.')
+                continue
+            if row['status'] == 'running':
+                try:
+                    service._archive_cleanup(row)
+                except (module.Refused, OSError, subprocess.TimeoutExpired) as exc:
+                    raise RuntimeError('Archive staging needs administrator review before install or uninstall.') from exc
+            service.db.execute("UPDATE archive_jobs SET status='failed', message='Job interrupted by addon maintenance.' WHERE id=?",
+                               (row['id'],))
     finally:
         service.db.close()
 

@@ -22,6 +22,7 @@ MAX_ARCHIVE_OUTPUT_BYTES = MAX_ARCHIVE_BYTES + 64 * 1024 ** 2
 MAX_ARCHIVE_ENTRIES = 100000
 MAX_ARCHIVE_DEPTH = 128
 JOB_ID = re.compile(r'^[a-f0-9]{32}$')
+BATCH_ACTIONS = ('fs-batch-copy', 'fs-batch-move', 'fs-batch-delete')
 LIST_PAGE_SIZE = 200
 SEARCH_PAGE_SIZE = 100
 MAX_SEARCH_NODES = 50000
@@ -289,6 +290,94 @@ def archive_cleanup(home_fd, destination, archive_action, job_id):
     except FileNotFoundError:
         return dict(cleaned=False)
     return dict(cleaned=True)
+
+
+def batch_cleanup(home_fd, destination, job_id):
+    if not isinstance(job_id, str) or not JOB_ID.fullmatch(job_id):
+        raise Refused('Invalid file job cleanup request.')
+    folder = components(destination, root=True)
+    stage_name = '.reseller-copy-' + job_id
+    try:
+        with directory(home_fd, folder) as target_dir:
+            try:
+                info = os.stat(stage_name, dir_fd=target_dir, follow_symlinks=False)
+            except FileNotFoundError:
+                return dict(cleaned=False)
+            if info.st_uid != os.geteuid() or (stat.S_ISREG(info.st_mode) and info.st_nlink != 1):
+                raise Refused('File copy staging path changed; manual review required.')
+            if stat.S_ISREG(info.st_mode):
+                os.unlink(stage_name, dir_fd=target_dir)
+            elif stat.S_ISDIR(info.st_mode):
+                with directory(target_dir, [stage_name]) as stage:
+                    remove_tree(stage)
+                os.rmdir(stage_name, dir_fd=target_dir)
+            else:
+                raise Refused('File copy staging path changed; manual review required.')
+    except FileNotFoundError:
+        return dict(cleaned=False)
+    return dict(cleaned=True)
+
+
+def batch_check(home_fd, paths, destination, action):
+    if action not in BATCH_ACTIONS or not isinstance(paths, list) or not 1 <= len(paths) <= 100:
+        raise Refused('Select between 1 and 100 files or folders.')
+    source_parts = [components(path) for path in paths]
+    if len(set(paths)) != len(paths) or any(parts[:-1] != source_parts[0][:-1] for parts in source_parts):
+        raise Refused('Choose distinct items from one folder.')
+    targets = None
+    if action != 'fs-batch-delete':
+        targets = components(destination, root=True)
+        for parts in source_parts:
+            if targets[:len(parts)] == parts:
+                raise Refused('Destination folder cannot be inside a selected item.')
+    with directory(home_fd, source_parts[0][:-1]) as source_dir:
+        items = []
+        for parts in source_parts:
+            info = os.stat(parts[-1], dir_fd=source_dir, follow_symlinks=False)
+            kind = ('directory' if stat.S_ISDIR(info.st_mode) else
+                    'file' if stat.S_ISREG(info.st_mode) else None)
+            if kind is None:
+                raise Refused('Only regular files and folders can be selected.')
+            items.append(dict(path='/'.join(parts), kind=kind, name=parts[-1]))
+        if targets is not None:
+            with directory(home_fd, targets) as target_dir:
+                for item in items:
+                    try:
+                        os.stat(item['name'], dir_fd=target_dir, follow_symlinks=False)
+                    except FileNotFoundError:
+                        pass
+                    else:
+                        raise Refused('A destination item already exists.')
+    return items
+
+
+def batch_operate(request):
+    home_fd = request['home_fd']
+    action = request['action']
+    paths = request.get('paths')
+    destination = request.get('destination')
+    items = batch_check(home_fd, paths, destination, action)
+    if action == 'fs-batch-delete' and request.get('confirm') != 'DELETE SELECTED':
+        raise Refused('Batch deletion confirmation does not match.')
+    job_id = request.get('job_id')
+    if not isinstance(job_id, str) or not JOB_ID.fullmatch(job_id):
+        raise Refused('Invalid file job.')
+    done = 0
+    try:
+        for item in items:
+            if action == 'fs-batch-delete':
+                operate(dict(home_fd=home_fd,
+                             action='fs-delete-tree' if item['kind'] == 'directory' else 'fs-delete',
+                             path=item['path'], confirm=item['path'], expected_kind=item['kind']))
+            else:
+                target = (destination + '/' if destination else '') + item['name']
+                operate(dict(home_fd=home_fd,
+                             action='fs-copy' if action == 'fs-batch-copy' else 'fs-move',
+                             path=item['path'], destination=target, job_id=job_id))
+            done += 1
+    except (Refused, OSError) as exc:
+        raise Refused(f'Batch stopped after {done} of {len(items)} items. Check files before retrying.') from exc
+    return dict(completed=done, total=len(items))
 
 
 def archive_create(home_fd, path, destination, job_id=None, paths=None):
@@ -611,6 +700,13 @@ def operate(request):
     if action == 'fs-archive-cleanup':
         return archive_cleanup(home_fd, request.get('destination'),
                                request.get('archive_action'), request.get('job_id'))
+    if action == 'fs-batch-preflight':
+        return dict(items=batch_check(home_fd, request.get('paths'), request.get('destination'),
+                                      request.get('batch_action')))
+    if action == 'fs-batch-cleanup':
+        return batch_cleanup(home_fd, request.get('destination'), request.get('job_id'))
+    if action in BATCH_ACTIONS:
+        return batch_operate(request)
     if action in ('fs-move', 'fs-copy'):
         destination = request.get('destination')
         source_parts = components(path)
@@ -634,10 +730,24 @@ def operate(request):
                 if action == 'fs-move':
                     rename_new(source_dir, source_name, target_dir, target_name)
                 else:
+                    job_id = request.get('job_id')
+                    if job_id is not None and (not isinstance(job_id, str) or not JOB_ID.fullmatch(job_id)):
+                        raise Refused('Invalid file job.')
+                    temporary = ('.reseller-copy-' + job_id if job_id is not None else
+                                 '.reseller-copy-' + secrets.token_hex(12))
                     if stat.S_ISREG(info.st_mode):
-                        copy_regular(source_dir, source_name, target_dir, target_name)
+                        if job_id is None:
+                            copy_regular(source_dir, source_name, target_dir, target_name)
+                        else:
+                            try:
+                                copy_regular(source_dir, source_name, target_dir, temporary)
+                                rename_new(target_dir, temporary, target_dir, target_name)
+                            finally:
+                                try:
+                                    os.unlink(temporary, dir_fd=target_dir)
+                                except FileNotFoundError:
+                                    pass
                     else:
-                        temporary = '.reseller-copy-' + secrets.token_hex(12)
                         modes = []
                         try:
                             copy_tree(source_dir, source_name, target_dir, temporary, modes)
@@ -659,6 +769,11 @@ def operate(request):
             raise Refused('Deletion confirmation does not match.')
         with parent(home_fd, path) as (fd, name):
             info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            expected_kind = request.get('expected_kind')
+            if expected_kind is not None and (expected_kind not in ('file', 'directory') or
+                                              (stat.S_ISDIR(info.st_mode) != (expected_kind == 'directory')) or
+                                              (expected_kind == 'file' and not stat.S_ISREG(info.st_mode))):
+                raise Refused('Selected file type changed.')
             if stat.S_ISDIR(info.st_mode):
                 if action == 'fs-delete-tree':
                     with directory(fd, [name]) as target:
@@ -722,9 +837,11 @@ def main():
             return 0
         if len(sys.argv) == 3 and sys.argv[1] == '--job' and JOB_ID.fullmatch(sys.argv[2]):
             if request.get('job_id') != sys.argv[2] or request.get('action') not in (
-                    'fs-archive-create', 'fs-archive-extract', 'fs-archive-cleanup'):
+                    'fs-archive-create', 'fs-archive-extract', 'fs-archive-cleanup',
+                    'fs-batch-copy', 'fs-batch-move', 'fs-batch-delete', 'fs-batch-cleanup'):
                 raise Refused('Invalid archive worker request.')
-        elif sys.argv[1:] or request.get('action') == 'fs-archive-cleanup':
+        elif sys.argv[1:] or request.get('action') in (
+                'fs-archive-cleanup', 'fs-batch-cleanup', *BATCH_ACTIONS):
             raise Refused('Unsupported file mode.')
         print(json.dumps(dict(ok=True, **operate(request)), ensure_ascii=False))
         return 0

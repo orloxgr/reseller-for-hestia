@@ -270,7 +270,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         exit('Invalid operation.');
     }
     $request = ['actor' => $actor, 'action' => $action];
-    foreach (['reseller', 'customer', 'username', 'resolution', 'password', 'email', 'panel_package', 'name', 'package', 'language', 'theme', 'confirm',
+    foreach (['reseller', 'customer', 'username', 'resolution', 'password', 'email', 'panel_package', 'name', 'package', 'language', 'theme', 'confirm', 'target_folder',
               'job', 'minute', 'hour', 'day', 'month', 'weekday', 'command', 'kind', 'operation',
               'domain', 'app', 'ip', 'ns1', 'ns2', 'ns3', 'ns4', 'ns5', 'ns6', 'ns7', 'ns8', 'template', 'ttl', 'soa', 'exp', 'status', 'alias', 'forward', 'redirect', 'http_code', 'log_type', 'record', 'record_type', 'value', 'priority', 'record_id', 'target_domain', 'subdirectory',
               'account', 'quota', 'database', 'dbuser', 'backup', 'snapshot', 'component', 'object', 'notification_id', 'exclude_web', 'exclude_dns', 'exclude_mail', 'exclude_db', 'exclude_cron', 'exclude_user', 'ftp_suffix', 'ftp_user', 'ftp_path', 'stats_user', 'ssh_key', 'key_id',
@@ -286,7 +286,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if (isset($_POST['api_permissions']) && is_array($_POST['api_permissions'])) {
         $request['api_permissions'] = array_values($_POST['api_permissions']);
     }
-    if ($action === 'fs-archive-create' && isset($_POST['paths'])) {
+    if (in_array($action, ['fs-archive-create', 'fs-batch-copy', 'fs-batch-move', 'fs-batch-delete'], true) && isset($_POST['paths'])) {
         $paths = $_POST['paths'];
         if (!is_array($paths) || count($paths) < 1 || count($paths) > 100 ||
             count(array_filter($paths, 'is_string')) !== count($paths)) {
@@ -375,7 +375,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 exit;
             }
             $message = isset($result['job_id'])
-                ? ($action === 'database-export-start' ? 'Database export started. Its status appears below.' : 'ZIP job started. Its status appears below.')
+                ? ($action === 'database-export-start' ? 'Database export started. Its status appears below.' :
+                   (in_array($action, ['fs-batch-copy', 'fs-batch-move', 'fs-batch-delete'], true)
+                    ? 'File job started. Its status appears below.' : 'ZIP job started. Its status appears below.'))
                 : 'Operation completed.';
             if ($credentialEmail !== null) {
                 if (($result['customer'] ?? null) !== ($request['customer'] ?? null) ||

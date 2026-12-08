@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
 import warnings
 import zipfile
 
@@ -61,6 +62,79 @@ class ArchiveTests(unittest.TestCase):
             if destination != 'selected.zip':
                 self.assertFalse((self.home / destination).exists())
         self.assertEqual((self.home / 'selected.zip').is_file(), True)
+
+    def test_batch_copy_move_and_confirmed_delete(self):
+        (self.home / 'note.txt').write_text('note')
+        (self.home / 'media').mkdir()
+        (self.home / 'media/image.txt').write_text('image')
+        (self.home / 'copies').mkdir()
+        (self.home / 'moved').mkdir()
+        job_id = 'b' * 32
+        paths = ['note.txt', 'media']
+        copied = self.worker.operate(dict(home_fd=self.fd, action='fs-batch-copy',
+                                          paths=paths, destination='copies', job_id=job_id))
+        self.assertEqual(copied, dict(completed=2, total=2))
+        self.assertEqual((self.home / 'copies/media/image.txt').read_text(), 'image')
+        self.assertFalse((self.home / 'copies' / ('.reseller-copy-' + job_id)).exists())
+        moved = self.worker.operate(dict(home_fd=self.fd, action='fs-batch-move',
+                                         paths=paths, destination='moved', job_id=job_id))
+        self.assertEqual(moved['completed'], 2)
+        self.assertFalse((self.home / 'note.txt').exists())
+        self.assertEqual((self.home / 'moved/note.txt').read_text(), 'note')
+        with self.assertRaises(self.worker.Refused):
+            self.worker.operate(dict(home_fd=self.fd, action='fs-batch-delete',
+                                     paths=['copies/note.txt', 'copies/media'],
+                                     destination='', job_id=job_id, confirm='wrong'))
+        self.assertTrue((self.home / 'copies/note.txt').exists())
+        deleted = self.worker.operate(dict(home_fd=self.fd, action='fs-batch-delete',
+                                           paths=['copies/note.txt', 'copies/media'],
+                                           destination='', job_id=job_id,
+                                           confirm='DELETE SELECTED'))
+        self.assertEqual(deleted['completed'], 2)
+        self.assertEqual(list((self.home / 'copies').iterdir()), [])
+
+    def test_batch_preflight_refuses_links_and_nested_destination(self):
+        (self.home / 'folder').mkdir()
+        (self.home / 'folder/file.txt').write_text('safe')
+        (self.home / 'link').symlink_to(self.home / 'folder', target_is_directory=True)
+        (self.home / 'target').mkdir()
+        for paths, destination in ((['link'], 'target'),
+                                   (['folder', 'folder'], 'target'),
+                                   (['folder'], 'folder'),
+                                   (['folder/file.txt', 'folder'], 'target')):
+            with self.subTest(paths=paths), self.assertRaises(self.worker.Refused):
+                self.worker.operate(dict(home_fd=self.fd, action='fs-batch-preflight',
+                                         batch_action='fs-batch-copy', paths=paths,
+                                         destination=destination))
+        self.assertEqual((self.home / 'folder/file.txt').read_text(), 'safe')
+
+    def test_batch_copy_failure_reports_progress_and_cleans_stage(self):
+        for name in ('one.txt', 'two.txt'):
+            (self.home / name).write_text(name)
+        (self.home / 'target').mkdir()
+        job_id = 'c' * 32
+        original = self.worker.copy_regular
+        calls = 0
+        def copy_once(*args):
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                raise self.worker.Refused('injected failure')
+            return original(*args)
+        with mock.patch.object(self.worker, 'copy_regular', side_effect=copy_once):
+            with self.assertRaisesRegex(self.worker.Refused, 'after 1 of 2'):
+                self.worker.operate(dict(home_fd=self.fd, action='fs-batch-copy',
+                                         paths=['one.txt', 'two.txt'], destination='target',
+                                         job_id=job_id))
+        self.assertEqual((self.home / 'target/one.txt').read_text(), 'one.txt')
+        self.assertFalse((self.home / 'target/two.txt').exists())
+        stage = self.home / 'target' / ('.reseller-copy-' + job_id)
+        self.assertFalse(stage.exists())
+        stage.write_text('interrupted copy')
+        cleaned = self.worker.operate(dict(home_fd=self.fd, action='fs-batch-cleanup',
+                                           destination='target', job_id=job_id))
+        self.assertTrue(cleaned['cleaned'])
+        self.assertFalse(stage.exists())
 
     def test_symlink_and_traversal_are_refused(self):
         outside = Path(self.temporary.name) / 'outside'

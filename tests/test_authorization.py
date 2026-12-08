@@ -63,7 +63,8 @@ class AuthorizationTests(unittest.TestCase):
         legacy_state.mkdir()
         legacy_db = sqlite3.connect(legacy_state / 'state.sqlite3')
         legacy_db.execute("CREATE TABLE archive_jobs (id TEXT PRIMARY KEY, reseller TEXT NOT NULL, "
-                          "customer TEXT NOT NULL, identity TEXT NOT NULL, action TEXT NOT NULL, "
+                          "customer TEXT NOT NULL, identity TEXT NOT NULL, "
+                          "action TEXT NOT NULL CHECK(action IN ('fs-archive-create', 'fs-archive-extract')), "
                           "path TEXT NOT NULL, destination TEXT NOT NULL, status TEXT NOT NULL, "
                           "message TEXT NOT NULL, pid INTEGER, created_at INTEGER NOT NULL, "
                           "updated_at INTEGER NOT NULL)")
@@ -77,6 +78,13 @@ class AuthorizationTests(unittest.TestCase):
         self.addCleanup(migrated.db.close)
         record = migrated.db.execute('SELECT path,paths_json FROM archive_jobs').fetchone()
         self.assertEqual((record['path'], record['paths_json']), ('data', None))
+        migrated.db.execute('INSERT INTO archive_jobs '
+                            '(id,reseller,customer,identity,action,path,destination,status,message,pid,created_at,updated_at,paths_json) '
+                            'VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                            ('b' * 32, 'resellerone', 'clientone', 'client-1',
+                             'fs-batch-copy', 'data', 'destination', 'done', '', None, 2, 2,
+                             json.dumps(['data'])))
+        self.assertEqual(migrated.db.execute('SELECT COUNT(*) FROM archive_jobs').fetchone()[0], 2)
 
     def test_disabled_native_services_are_not_treated_as_enabled(self):
         path = self.service.hestia / 'conf/hestia.conf'
@@ -439,7 +447,21 @@ class AuthorizationTests(unittest.TestCase):
                          reseller='resellerone', destination='resellertwo')
         self.assertEqual(self.commands, [])
 
-    def test_transfer_cleans_archive_history_before_changing_owner(self):
+    def test_stale_queued_job_does_not_remove_customer_staging_name(self):
+        then = int(time.time()) - 60
+        self.service.db.execute('INSERT INTO archive_jobs '
+                                '(id,reseller,customer,identity,action,path,destination,status,message,pid,created_at,updated_at) '
+                                'VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
+                                ('d' * 32, 'resellerone', 'clientone', 'client-1',
+                                 'fs-batch-copy', 'file.txt', 'copies', 'queued', '', None, then, then))
+        with mock.patch.object(self.service, '_archive_worker_alive', return_value=False), \
+             mock.patch.object(self.service, '_archive_cleanup', side_effect=AssertionError('unexpected cleanup')):
+            self.service._archive_reconcile()
+        row = self.service.db.execute('SELECT status FROM archive_jobs WHERE id=?',
+                                      ('d' * 32,)).fetchone()
+        self.assertEqual(row['status'], 'failed')
+
+    def test_transfer_discards_finished_job_history_without_touching_customer_files(self):
         now = int(time.time())
         for job_id, status in (('a' * 32, 'done'), ('b' * 32, 'failed')):
             self.service.db.execute('INSERT INTO archive_jobs (id,reseller,customer,identity,action,path,destination,status,message,pid,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
@@ -447,27 +469,27 @@ class AuthorizationTests(unittest.TestCase):
                                      'fs-archive-create', 'data', 'data.zip', status, '', None, now, now))
         self.request('admin', 'update-reseller', reseller='resellertwo',
                      allowed_packages=['basic', 'premium'], max_users=2)
-        with mock.patch.object(self.service, '_archive_cleanup', return_value={'cleaned': False}) as cleanup:
+        with mock.patch.object(self.service, '_archive_cleanup', side_effect=AssertionError('unexpected cleanup')) as cleanup:
             self.request('admin', 'transfer-customer', customer='clientone',
                          reseller='resellerone', destination='resellertwo')
-        self.assertEqual(cleanup.call_count, 2)
+        self.assertEqual(cleanup.call_count, 0)
         self.assertEqual(self.service.db.execute(
             'SELECT COUNT(*) FROM archive_jobs WHERE customer=?', ('clientone',)).fetchone()[0], 0)
         self.assertEqual(self.request('resellertwo', 'fs-archive-jobs', customer='clientone')['jobs'], [])
         with self.assertRaises(reseller.Refused):
             self.request('resellerone', 'fs-archive-jobs', customer='clientone')
 
-    def test_transfer_keeps_old_owner_if_archive_cleanup_fails(self):
+    def test_transfer_keeps_old_owner_if_staging_needs_review(self):
         now = int(time.time())
         self.service.db.execute('INSERT INTO archive_jobs (id,reseller,customer,identity,action,path,destination,status,message,pid,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
                                 ('c' * 32, 'resellerone', 'clientone', 'client-1',
-                                 'fs-archive-extract', 'data.zip', 'data', 'failed', '', None, now, now))
+                                 'fs-archive-extract', 'data.zip', 'data', 'failed',
+                                 'File job stopped; staging needs administrator review.', None, now, now))
         self.request('admin', 'update-reseller', reseller='resellertwo',
                      allowed_packages=['basic', 'premium'], max_users=2)
-        with mock.patch.object(self.service, '_archive_cleanup', side_effect=reseller.Refused('unsafe staging')):
-            with self.assertRaisesRegex(reseller.Refused, 'unsafe staging'):
-                self.request('admin', 'transfer-customer', customer='clientone',
-                             reseller='resellerone', destination='resellertwo')
+        with self.assertRaisesRegex(reseller.Refused, 'administrator review'):
+            self.request('admin', 'transfer-customer', customer='clientone',
+                         reseller='resellerone', destination='resellertwo')
         self.assertEqual(self.service.db.execute(
             'SELECT reseller FROM customers WHERE username=?', ('clientone',)).fetchone()[0], 'resellerone')
         self.assertEqual(self.service.db.execute(
