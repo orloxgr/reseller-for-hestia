@@ -68,6 +68,115 @@ class AuthorizationTests(unittest.TestCase):
             self.service.download(dict(actor='resellerone', action='fs-download',
                                        customer='clienttwo', path='private.txt'))
 
+    def test_incremental_snapshots_follow_admin_policy_and_customer_ownership(self):
+        key = self.service.hestia / 'data/users/clientone/restic.conf'
+        key.parent.mkdir(parents=True)
+        key.write_text('fixture only')
+        snapshot = 'a' * 64
+        data = json.dumps([dict(id=snapshot, short_id='a' * 8,
+                                time='2026-01-01T00:00:00Z', hostname='lab.example')])
+        root_path = '/home/clientone'
+        proof = root_path + '/proof.txt'
+        files = '\n'.join(json.dumps(item) for item in (
+            dict(message_type='snapshot', id=snapshot),
+            dict(message_type='node', path=root_path, type='dir'),
+            dict(message_type='node', path=root_path + '/conf', type='dir'),
+            dict(message_type='node', path=proof, type='file', size=12))) + '\n'
+        config = {'BACKUP_INCREMENTAL': 'yes', 'BACKUP_SYSTEM': 'local'}
+        user = {'BACKUPS_INCREMENTAL': 'yes'}
+        native_staging = []
+
+        def cli(command, *args):
+            if command == 'v-list-sys-config':
+                return {'config': config}
+            if command == 'v-list-user' and args == ('clientone',):
+                return {'clientone': user}
+            if command == 'v-list-user-backup-restic' and args == ('clientone', snapshot):
+                return {'snapshot': {'WEB': 'site.example', 'DNS': '', 'MAIL': '',
+                                     'DB': '', 'CRON': '1', 'UDIR': ''}}
+            raise AssertionError((command, args))
+
+        def run(*args, **kwargs):
+            self.commands.append(args)
+            if kwargs:
+                self.assertEqual(args[0], 'v-delete-user-backup-restic')
+                folder = Path(kwargs['env']['BACKUP_TEMP'])
+                self.assertTrue(folder.is_dir())
+                (folder / 'tmp.native').write_text('test staging')
+                native_staging.append(folder)
+            if args == ('v-list-user-backups-restic', 'clientone', 'json'):
+                return data
+            if args == ('v-list-user-files-restic', 'clientone', snapshot, root_path):
+                return files
+            return ''
+
+        with (mock.patch.object(self.service, '_json_cli', side_effect=cli),
+              mock.patch.object(self.service, 'runner', side_effect=run)):
+            result = self.request('resellerone', 'resource-list', customer='clientone',
+                                  kind='backup-incremental')
+            self.assertEqual(result['snapshots'][0]['id'], snapshot)
+            with self.assertRaises(reseller.Refused):
+                self.request('resellertwo', 'resource-list', customer='clientone',
+                             kind='backup-incremental')
+            with self.assertRaises(reseller.Refused):
+                self.request('resellerone', 'resource-change', customer='clientone',
+                             kind='backup-incremental', operation='delete',
+                             snapshot='b' * 64, confirm='b' * 64)
+            self.request('resellerone', 'resource-change', customer='clientone',
+                         kind='backup-incremental', operation='create')
+            detail = self.request('resellerone', 'resource-list', customer='clientone',
+                                  kind='backup-incremental-detail', snapshot=snapshot)
+            self.assertEqual(detail['components']['web'], ['site.example'])
+            listing = self.request('resellerone', 'resource-list', customer='clientone',
+                                   kind='backup-incremental-files', snapshot=snapshot)
+            self.assertEqual([item['path'] for item in listing['nodes']], [proof])
+            with self.assertRaises(reseller.Refused):
+                self.request('resellertwo', 'resource-list', customer='clientone',
+                             kind='backup-incremental-files', snapshot=snapshot)
+            with self.assertRaises(reseller.Refused):
+                self.request('resellerone', 'resource-list', customer='clientone',
+                             kind='backup-incremental-files', snapshot=snapshot,
+                             folder=root_path + '/../clienttwo')
+            with self.assertRaises(reseller.Refused):
+                self.request('resellerone', 'resource-change', customer='clientone',
+                             kind='backup-incremental', operation='restore-file',
+                             snapshot=snapshot, path=root_path + '/missing.txt',
+                             confirm=root_path + '/missing.txt')
+            self.request('resellerone', 'resource-change', customer='clientone',
+                         kind='backup-incremental', operation='restore-file',
+                         snapshot=snapshot, path=proof, confirm=proof)
+            with self.assertRaises(reseller.Refused):
+                self.request('resellerone', 'resource-change', customer='clientone',
+                             kind='backup-incremental', operation='restore-item', snapshot=snapshot,
+                             component='web', object='foreign.example', confirm='web:foreign.example')
+            self.request('resellerone', 'resource-change', customer='clientone',
+                         kind='backup-incremental', operation='restore-item', snapshot=snapshot,
+                         component='web', object='site.example', confirm='web:site.example')
+            self.request('resellerone', 'resource-change', customer='clientone',
+                         kind='backup-incremental', operation='restore', snapshot=snapshot,
+                         confirm=snapshot)
+            self.request('resellerone', 'resource-change', customer='clientone',
+                         kind='backup-incremental', operation='delete',
+                         snapshot=snapshot, confirm=snapshot)
+            self.assertIn(('v-schedule-user-backup-restic', 'clientone'), self.commands)
+            self.assertIn(('v-schedule-user-restore-restic', 'clientone', snapshot,
+                           'web', 'site.example'), self.commands)
+            self.assertIn(('v-schedule-user-restore-restic', 'clientone', snapshot), self.commands)
+            self.assertIn(('v-schedule-user-restore-restic', 'clientone', snapshot,
+                           'file', proof), self.commands)
+            self.assertIn(('v-delete-user-backup-restic', 'clientone', snapshot), self.commands)
+            self.assertEqual(len(native_staging), 1)
+            self.assertFalse(native_staging[0].exists())
+            config['BACKUP_INCREMENTAL'] = 'no'
+            with self.assertRaises(reseller.Refused):
+                self.request('resellerone', 'resource-change', customer='clientone',
+                             kind='backup-incremental', operation='create')
+            config['BACKUP_INCREMENTAL'] = 'yes'
+            user['BACKUPS_INCREMENTAL'] = 'no'
+            with self.assertRaises(reseller.Refused):
+                self.request('resellerone', 'resource-change', customer='clientone',
+                             kind='backup-incremental', operation='create')
+
     def test_phpmyadmin_sso_signs_only_owned_mysql_database(self):
         import hashlib
         import hmac

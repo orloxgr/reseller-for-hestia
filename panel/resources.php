@@ -49,7 +49,7 @@ if ($domain !== '') $url .= '&amp;domain=' . rawurlencode($domain);
 <script src="/plugins/reseller/database-exports.js" defer></script>
 <?php endif; ?>
 <?php endif; ?>
-<?php if ($view === 'backup'): ?><p><a href="?customer=<?= rawurlencode($selectedCustomer) ?>&amp;view=backup-exclusions">Backup exclusions</a></p><?php endif; ?>
+<?php if ($view === 'backup'): ?><p><a href="?customer=<?= rawurlencode($selectedCustomer) ?>&amp;view=backup-exclusions">Backup exclusions</a><?php if (!empty($resources['incremental_available'])): ?> · <a href="?customer=<?= rawurlencode($selectedCustomer) ?>&amp;view=backup-incremental">Incremental snapshots</a><?php endif; ?></p><?php endif; ?>
 <?php if (in_array($view, ['dns-records', 'mail-accounts'], true)): ?>
 <p><a href="?customer=<?= rawurlencode($selectedCustomer) ?>&amp;view=<?= $view === 'dns-records' ? 'dns' : 'mail' ?>">Back to domains</a></p>
 <?php endif; ?>

@@ -47,6 +47,7 @@ DNS_RECORD_TYPES = ('A', 'AAAA', 'CAA', 'CNAME', 'DNSKEY', 'DS', 'IPSECKEY',
                     'KEY', 'MX', 'NS', 'PTR', 'SPF', 'SRV', 'TLSA', 'TXT')
 ARCHIVE_ACTIONS = ('fs-archive-create', 'fs-archive-extract')
 ARCHIVE_ID = re.compile(r'^[a-f0-9]{32}$')
+RESTIC_ID = re.compile(r'^[a-f0-9]{64}$')
 RESOURCE_FIELDS = {
     'web': ('IP', 'BACKEND', 'SSL', 'SUSPENDED', 'ALIAS', 'REDIRECT', 'REDIRECT_CODE',
             'STATS', 'FTP_USER', 'LETSENCRYPT'),
@@ -155,7 +156,7 @@ class Service:
         self.customer_change_lock_fd = None
         self.log_root = Path('/var/log')
 
-    def _run(self, *args):
+    def _run(self, *args, env=None):
         multi_step_command = args[0] in (
             'v-change-web-domain-ip', 'v-change-dns-domain-ip', 'v-rebuild-mail-domain',
             'v-delete-mail-domain-dkim', 'v-add-mail-domain-dkim')
@@ -166,6 +167,7 @@ class Service:
         result = subprocess.run(
             [str(self.hestia / 'bin' / args[0]), *args[1:]],
             capture_output=True, text=True, timeout=180, check=False, pass_fds=inherited_lock,
+            env=env,
         )
         if result.returncode:
             raise Refused('Hestia refused the operation. Check its action log.')
@@ -1683,6 +1685,140 @@ class Service:
             raise Refused('Invalid customer backup name.')
         return value, self._resource(username, 'backup', value)[value]
 
+    def _restic_ready(self, username):
+        config = self._json_cli('v-list-sys-config').get('config')
+        user = self._json_cli('v-list-user', username).get(username)
+        if (not isinstance(config, dict) or config.get('BACKUP_INCREMENTAL') != 'yes' or
+                not config.get('BACKUP_SYSTEM') or not isinstance(user, dict) or
+                user.get('BACKUPS_INCREMENTAL') != 'yes'):
+            raise Refused('Incremental backups are not enabled for this customer by Hestia.')
+
+    def _restic_snapshots(self, username):
+        self._restic_ready(username)
+        key = self.hestia / 'data/users' / username / 'restic.conf'
+        if key.is_symlink():
+            raise Refused('Incremental backup key needs administrator review.')
+        if not key.is_file():
+            return []
+        raw = self.runner('v-list-user-backups-restic', username, 'json')
+        if not isinstance(raw, str) or len(raw) > 2 * 1024 * 1024:
+            raise Refused('Incremental backup list is unavailable or too large.')
+        try:
+            entries = json.loads(raw)
+        except ValueError as exc:
+            raise Refused('Incremental backup list is invalid.') from exc
+        if not isinstance(entries, list) or len(entries) > 500:
+            raise Refused('Incremental backup list is invalid.')
+        snapshots = []
+        seen = set()
+        for entry in entries:
+            if not isinstance(entry, dict):
+                raise Refused('Incremental backup list is invalid.')
+            snapshot = identifier(entry.get('id'), RESTIC_ID, 'snapshot ID')
+            short = entry.get('short_id')
+            when = entry.get('time')
+            host = entry.get('hostname', '')
+            if (snapshot in seen or not isinstance(short, str) or
+                    not re.fullmatch(r'[a-f0-9]{8,16}', short) or
+                    not snapshot.startswith(short) or not isinstance(when, str) or len(when) > 80 or
+                    not isinstance(host, str) or len(host) > 255 or any(ord(c) < 32 for c in host)):
+                raise Refused('Incremental backup list is invalid.')
+            seen.add(snapshot)
+            snapshots.append(dict(id=snapshot, short_id=short, time=when, hostname=host))
+        return snapshots
+
+    def _restic_snapshot(self, username, value):
+        snapshot = identifier(value, RESTIC_ID, 'snapshot ID')
+        if snapshot not in {item['id'] for item in self._restic_snapshots(username)}:
+            raise Refused('Snapshot does not belong to this customer.')
+        return snapshot
+
+    def _restic_components(self, username, snapshot):
+        detail = self._json_cli('v-list-user-backup-restic', username, snapshot).get('snapshot')
+        if not isinstance(detail, dict):
+            raise Refused('Snapshot contents are unavailable.')
+        return self._parse_backup_components(detail)
+
+    def _restic_delete(self, username, snapshot):
+        # Hestia 1.10.10 leaves a temporary backup.conf after a Restic forget.
+        # Keep that native staging inside our owned state so it is removed.
+        with tempfile.TemporaryDirectory(prefix='restic-delete-', dir=self.state) as folder:
+            self.runner('v-delete-user-backup-restic', username, snapshot,
+                        env={**os.environ, 'BACKUP_TEMP': folder})
+
+    def _restic_path(self, username, value):
+        root = '/home/' + username
+        if value in (None, ''):
+            return root
+        if (not isinstance(value, str) or len(value) > 4096 or
+                (value != root and not value.startswith(root + '/'))):
+            raise Refused('Invalid snapshot path.')
+        relative = value[len(root) + 1:] if value != root else ''
+        parts = relative.split('/') if relative else []
+        if any(part in ('', '.', '..') or any(ord(char) < 32 or ord(char) == 127 for char in part)
+               for part in parts) or (parts and parts[0] == 'conf'):
+            raise Refused('Invalid snapshot path.')
+        return value
+
+    def _restic_restorable(self, username, path):
+        root = '/home/' + username + '/'
+        if not path.startswith(root):
+            return False
+        parts = path[len(root):].split('/')
+        return bool(parts and parts[0] != 'conf' and all(
+            part and part not in ('.', '..') and all(
+                char.isalnum() or char in '._@+-' for char in part) for part in parts))
+
+    def _restic_nodes(self, username, snapshot, folder):
+        raw = self.runner('v-list-user-files-restic', username, snapshot, folder)
+        if not isinstance(raw, str) or len(raw) > 8 * 1024 * 1024:
+            raise Refused('Snapshot file listing is unavailable or too large.')
+        lines = raw.splitlines()
+        if not lines or len(lines) > 10002:
+            raise Refused('Snapshot file listing is invalid or too large.')
+        try:
+            header = json.loads(lines[0])
+        except ValueError as exc:
+            raise Refused('Snapshot file listing is invalid.') from exc
+        if (not isinstance(header, dict) or header.get('message_type') != 'snapshot' or
+                header.get('id') != snapshot):
+            raise Refused('Snapshot file listing is invalid.')
+        nodes = []
+        found_folder = False
+        for line in lines[1:]:
+            try:
+                item = json.loads(line)
+            except ValueError as exc:
+                raise Refused('Snapshot file listing is invalid.') from exc
+            if not isinstance(item, dict) or item.get('message_type') != 'node':
+                raise Refused('Snapshot file listing is invalid.')
+            if not isinstance(item.get('path'), str) or not item['path']:
+                raise Refused('Snapshot file listing is invalid.')
+            if (item['path'] == '/home/' + username + '/conf' or
+                    item['path'].startswith('/home/' + username + '/conf/')):
+                continue
+            path = self._restic_path(username, item['path'])
+            kind = item.get('type')
+            if kind not in ('file', 'dir', 'symlink'):
+                continue
+            if path == folder:
+                found_folder = kind == 'dir'
+                continue
+            if path.rsplit('/', 1)[0] != folder:
+                continue
+            name = path.rsplit('/', 1)[1]
+            if len(name) > 255:
+                raise Refused('Snapshot file listing is invalid.')
+            size = item.get('size', 0)
+            if type(size) is not int or size < 0:
+                raise Refused('Snapshot file listing is invalid.')
+            nodes.append(dict(path=path, name=name, type=kind, size=size,
+                              restorable=kind != 'symlink' and self._restic_restorable(username, path)))
+        if not found_folder or len(nodes) > 10000 or len({node['path'] for node in nodes}) != len(nodes):
+            raise Refused('Snapshot folder is unavailable or contains too many entries.')
+        nodes.sort(key=lambda item: (item['type'] != 'dir', item['name'].casefold()))
+        return nodes
+
     def _backup_folder(self):
         config = self._json_cli('v-list-sys-config').get('config', {})
         folder = config.get('BACKUP') if isinstance(config, dict) else None
@@ -1709,6 +1845,9 @@ class Service:
         detail = self._json_cli('v-list-user-backup', username, backup).get(backup)
         if not isinstance(detail, dict):
             raise Refused('Backup contents are unavailable.')
+        return self._parse_backup_components(detail)
+
+    def _parse_backup_components(self, detail):
         fields = {'web': ('WEB', DOMAIN), 'dns': ('DNS', DOMAIN),
                   'mail': ('MAIL', DOMAIN), 'db': ('DB', DBNAME),
                   'udir': ('UDIR', re.compile(r'^[A-Za-z0-9._-]{1,128}$'))}
@@ -1961,6 +2100,24 @@ class Service:
             if kind == 'backup-exclusions':
                 return dict(customer=username, kind=kind,
                             exclusions=self._backup_exclusions(username))
+            if kind == 'backup-incremental':
+                return dict(customer=username, kind=kind,
+                            snapshots=self._restic_snapshots(username))
+            if kind == 'backup-incremental-detail':
+                snapshot = self._restic_snapshot(username, request.get('snapshot'))
+                return dict(customer=username, kind=kind, snapshot=snapshot,
+                            components=self._restic_components(username, snapshot))
+            if kind == 'backup-incremental-files':
+                snapshot = self._restic_snapshot(username, request.get('snapshot'))
+                folder = self._restic_path(username, request.get('folder'))
+                page = request.get('page', 0)
+                if type(page) is not int or not 0 <= page <= 50:
+                    raise Refused('Invalid snapshot page.')
+                nodes = self._restic_nodes(username, snapshot, folder)
+                start = page * 200
+                return dict(customer=username, kind=kind, snapshot=snapshot,
+                            folder=folder, page=page, total=len(nodes),
+                            nodes=nodes[start:start + 200])
             if kind == 'backup-detail':
                 backup, item = self._backup(username, request.get('backup'))
                 return dict(customer=username, kind=kind, backup=backup,
@@ -2071,7 +2228,13 @@ class Service:
                 folder = self._backup_folder() if items else None
                 for name, item in items.items():
                     item['CACHED'] = self._backup_cached(username, name, folder)
-                return dict(customer=username, kind=kind, items=items)
+                try:
+                    self._restic_ready(username)
+                    incremental_available = True
+                except Refused:
+                    incremental_available = False
+                return dict(customer=username, kind=kind, items=items,
+                            incremental_available=incremental_available)
             return dict(customer=username, kind=kind,
                         items=self._public_resource(kind, self._resource(username, kind)))
         if action != 'resource-change':
@@ -2691,6 +2854,39 @@ class Service:
                                             password=self._password(request))
             else:
                 raise Refused('Unsupported database operation.')
+        elif kind == 'backup-incremental':
+            if operation == 'create':
+                self._restic_ready(username)
+                self.runner('v-schedule-user-backup-restic', username)
+            elif operation in ('delete', 'restore', 'restore-item', 'restore-file'):
+                snapshot = self._restic_snapshot(username, request.get('snapshot'))
+                if operation == 'delete':
+                    self._confirm(request, snapshot)
+                    self._restic_delete(username, snapshot)
+                elif operation == 'restore':
+                    self._confirm(request, snapshot)
+                    self.runner('v-schedule-user-restore-restic', username, snapshot)
+                elif operation == 'restore-item':
+                    component = self._field(request, 'component',
+                                            re.compile(r'^(?:web|dns|mail|db|cron)$'))
+                    object_name = request.get('object')
+                    if object_name not in self._restic_components(username, snapshot)[component]:
+                        raise Refused('Component is not in this customer snapshot.')
+                    self._confirm(request, component + ':' + object_name)
+                    self.runner('v-schedule-user-restore-restic', username, snapshot,
+                                component, '' if component == 'cron' else object_name)
+                else:
+                    path = self._restic_path(username, request.get('path'))
+                    if not self._restic_restorable(username, path):
+                        raise Refused('Snapshot path cannot be restored by Hestia.')
+                    folder = path.rsplit('/', 1)[0]
+                    if path not in {item['path'] for item in self._restic_nodes(username, snapshot, folder)
+                                    if item['restorable']}:
+                        raise Refused('File does not belong to this customer snapshot.')
+                    self._confirm(request, path)
+                    self.runner('v-schedule-user-restore-restic', username, snapshot, 'file', path)
+            else:
+                raise Refused('Unsupported incremental backup operation.')
         elif kind == 'backup':
             if operation == 'create':
                 self.runner('v-schedule-user-backup', username)

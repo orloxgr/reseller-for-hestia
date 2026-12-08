@@ -272,7 +272,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     foreach (['reseller', 'customer', 'username', 'resolution', 'password', 'email', 'panel_package', 'name', 'package', 'language', 'theme', 'confirm',
               'job', 'minute', 'hour', 'day', 'month', 'weekday', 'command', 'kind', 'operation',
               'domain', 'app', 'ip', 'ns1', 'ns2', 'ns3', 'ns4', 'ns5', 'ns6', 'ns7', 'ns8', 'template', 'ttl', 'soa', 'exp', 'status', 'alias', 'forward', 'redirect', 'http_code', 'log_type', 'record', 'record_type', 'value', 'priority', 'record_id', 'target_domain', 'subdirectory',
-              'account', 'quota', 'database', 'dbuser', 'backup', 'component', 'object', 'notification_id', 'exclude_web', 'exclude_dns', 'exclude_mail', 'exclude_db', 'exclude_cron', 'exclude_user', 'ftp_suffix', 'ftp_user', 'ftp_path', 'stats_user', 'ssh_key', 'key_id',
+              'account', 'quota', 'database', 'dbuser', 'backup', 'snapshot', 'component', 'object', 'notification_id', 'exclude_web', 'exclude_dns', 'exclude_mail', 'exclude_db', 'exclude_cron', 'exclude_user', 'ftp_suffix', 'ftp_user', 'ftp_path', 'stats_user', 'ssh_key', 'key_id',
               'destination', 'path', 'content', 'mode', 'message', 'certificate', 'private_key', 'ca_certificate', 'webmail', 'key_algo', 'relay_host', 'relay_port', 'relay_user', 'relay_password', 'db_target', 'charset', 'stats_system', 'fastcgi_duration', 'enabled', 'login_ips', 'access_key', 'api_comment', 'upload_id', 'proxy_extensions', 'selector', 'sort_order'] as $field) {
         if (isset($_POST[$field]) && is_string($_POST[$field])) $request[$field] = $_POST[$field];
     }
@@ -391,6 +391,8 @@ foreach (($state['customers'] ?? []) as $customer) {
 $view = is_string($_GET['view'] ?? null) ? $_GET['view'] : 'web';
 $domain = is_string($_GET['domain'] ?? null) ? $_GET['domain'] : '';
 $backupName = is_string($_GET['backup'] ?? null) ? $_GET['backup'] : '';
+$snapshotName = is_string($_GET['snapshot'] ?? null) ? $_GET['snapshot'] : '';
+$resticFolder = is_string($_GET['folder'] ?? null) ? $_GET['folder'] : '';
 $filePath = is_string($_GET['path'] ?? null) ? $_GET['path'] : '';
 $filePageRaw = $_GET['page'] ?? '0';
 $filePage = is_string($filePageRaw) && strlen($filePageRaw) <= 7 && ctype_digit($filePageRaw)
@@ -414,9 +416,10 @@ $terminal = null;
 if ($role === 'reseller' && $selectedCustomer !== '') {
     if ($view === 'cron') {
         $cron = $bridge(['actor' => $actor, 'action' => 'cron-list', 'customer' => $selectedCustomer]);
-    } elseif (in_array($view, ['web', 'web-domain', 'web-logs', 'quick-apps', 'quick-app', 'dns', 'dns-domain', 'mail', 'mail-domain', 'mail-dns', 'db', 'backup', 'backup-detail', 'backup-exclusions', 'dns-records', 'mail-accounts', 'stats', 'history', 'logins', 'notifications'], true)) {
+    } elseif (in_array($view, ['web', 'web-domain', 'web-logs', 'quick-apps', 'quick-app', 'dns', 'dns-domain', 'mail', 'mail-domain', 'mail-dns', 'db', 'backup', 'backup-detail', 'backup-exclusions', 'backup-incremental', 'backup-incremental-detail', 'backup-incremental-files', 'dns-records', 'mail-accounts', 'stats', 'history', 'logins', 'notifications'], true)) {
         $resources = $bridge(['actor' => $actor, 'action' => 'resource-list', 'customer' => $selectedCustomer,
-                              'kind' => $view, 'domain' => $domain, 'app' => is_string($_GET['app'] ?? null) ? $_GET['app'] : '', 'backup' => $backupName,
+                              'kind' => $view, 'domain' => $domain, 'app' => is_string($_GET['app'] ?? null) ? $_GET['app'] : '', 'backup' => $backupName, 'snapshot' => $snapshotName,
+                              'folder' => $resticFolder, 'page' => $filePage,
                               'log_type' => is_string($_GET['log_type'] ?? null) ? $_GET['log_type'] : 'access']);
         if ($view === 'db' && !empty($resources['ok'])) {
             $databaseExports = $bridge(['actor' => $actor, 'action' => 'database-exports',
@@ -547,7 +550,21 @@ table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:.6rem;bo
 <?php foreach (['account' => 'Account', 'web' => 'WEB', 'dns' => 'DNS', 'mail' => 'MAIL', 'db' => 'DB', 'cron' => 'CRON', 'backup' => 'BACKUP', 'files' => 'Files', 'terminal' => 'Terminal', 'stats' => 'Statistics', 'history' => 'History', 'logins' => 'Logins', 'notifications' => 'Notices'] as $tab => $label): if (!in_array($tab, ['account', 'files', 'terminal', 'stats', 'history', 'logins', 'notifications'], true) && empty($services[$tab])) continue; ?>
 <a href="?customer=<?= rawurlencode($selectedCustomer) ?>&amp;view=<?= rawurlencode($tab) ?>" style="margin-right:1rem"><?= $escape($label) ?></a>
 <?php endforeach; ?></nav></section>
-<?php if ($resources !== null) require __DIR__ . ($view === 'web-domain' ? '/web_domain.php' : ($view === 'web-logs' ? '/web_logs.php' : (in_array($view, ['quick-apps', 'quick-app'], true) ? '/quick_apps.php' : ($view === 'dns-domain' ? '/dns_domain.php' : ($view === 'mail-domain' ? '/mail_domain.php' : ($view === 'mail-dns' ? '/mail_dns.php' : ($view === 'backup-detail' ? '/backup_detail.php' : ($view === 'backup-exclusions' ? '/backup_exclusions.php' : (in_array($view, ['stats', 'history', 'logins', 'notifications'], true) ? '/customer_feeds.php' : '/resources.php'))))))))); ?>
+<?php if ($resources !== null):
+    $resourceTemplates = [
+        'web-domain' => '/web_domain.php', 'web-logs' => '/web_logs.php',
+        'quick-apps' => '/quick_apps.php', 'quick-app' => '/quick_apps.php',
+        'dns-domain' => '/dns_domain.php', 'mail-domain' => '/mail_domain.php',
+        'mail-dns' => '/mail_dns.php', 'backup-detail' => '/backup_detail.php',
+        'backup-exclusions' => '/backup_exclusions.php',
+        'backup-incremental' => '/backup_incremental.php',
+        'backup-incremental-detail' => '/backup_incremental_detail.php',
+        'backup-incremental-files' => '/backup_incremental_files.php',
+        'stats' => '/customer_feeds.php', 'history' => '/customer_feeds.php',
+        'logins' => '/customer_feeds.php', 'notifications' => '/customer_feeds.php',
+    ];
+    require __DIR__ . ($resourceTemplates[$view] ?? '/resources.php');
+endif; ?>
 <?php if ($files !== null) require __DIR__ . '/files.php'; ?>
 <?php if ($profile !== null) require __DIR__ . '/account.php'; ?>
 <?php if ($terminal !== null) require __DIR__ . '/terminal.php'; ?>
