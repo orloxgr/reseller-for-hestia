@@ -32,6 +32,14 @@ fi
 checkout=$(mktemp -d /tmp/reseller-for-hestia.XXXXXXXX)
 trap 'rm -rf -- "$checkout"' EXIT
 trap 'exit 1' HUP INT TERM
-git clone --quiet --depth 1 --branch "$ref" \
-    https://github.com/orloxgr/reseller-for-hestia.git "$checkout/source"
+if [ "$ref" = main ]; then
+    source_ref=refs/heads/main
+else
+    source_ref=refs/tags/$ref
+fi
+git init --quiet "$checkout/source"
+git -C "$checkout/source" remote add origin https://github.com/orloxgr/reseller-for-hestia.git
+git -C "$checkout/source" fetch --quiet --depth 1 origin "$source_ref"
+commit=$(git -C "$checkout/source" rev-parse 'FETCH_HEAD^{commit}')
+git -C "$checkout/source" -c advice.detachedHead=false checkout --quiet --detach "$commit"
 python3 "$checkout/source/tools/manage.py" install
