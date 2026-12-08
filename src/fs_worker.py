@@ -21,6 +21,7 @@ MAX_ARCHIVE_BYTES = 4 * 1024 ** 3
 MAX_ARCHIVE_OUTPUT_BYTES = MAX_ARCHIVE_BYTES + 64 * 1024 ** 2
 MAX_ARCHIVE_ENTRIES = 100000
 MAX_ARCHIVE_DEPTH = 128
+MAX_DELETE_DEPTH = 128
 JOB_ID = re.compile(r'^[a-f0-9]{32}$')
 BATCH_ACTIONS = ('fs-batch-copy', 'fs-batch-move', 'fs-batch-delete')
 LIST_PAGE_SIZE = 200
@@ -81,6 +82,27 @@ def require_deletable_parent(fd):
     # because the customer cannot write to its parent (e.g. Hestia's home).
     if not os.access('.', os.W_OK | os.X_OK, dir_fd=fd, effective_ids=True):
         raise Refused('The customer cannot delete items from this folder.')
+
+
+def require_removable_entry(fd, info):
+    parent_info = os.fstat(fd)
+    if (parent_info.st_mode & stat.S_ISVTX and
+            os.geteuid() not in (0, parent_info.st_uid, info.st_uid)):
+        raise Refused('The customer cannot delete an item in this folder.')
+
+
+def require_deletable_tree(fd, depth=0):
+    # Check every nested directory and sticky entry before removing anything.
+    # The later delete still uses no-follow directory FDs to contain races.
+    if depth >= MAX_DELETE_DEPTH:
+        raise Refused('Folder nesting exceeds the recursive deletion limit.')
+    require_deletable_parent(fd)
+    for name in os.listdir(fd):
+        info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+        require_removable_entry(fd, info)
+        if stat.S_ISDIR(info.st_mode):
+            with directory(fd, [name]) as child:
+                require_deletable_tree(child, depth + 1)
 
 
 def download_range(value, size):
@@ -785,9 +807,11 @@ def operate(request):
                                               (expected_kind == 'file' and not stat.S_ISREG(info.st_mode))):
                 raise Refused('Selected file type changed.')
             require_deletable_parent(fd)
+            require_removable_entry(fd, info)
             if stat.S_ISDIR(info.st_mode):
                 if action == 'fs-delete-tree':
                     with directory(fd, [name]) as target:
+                        require_deletable_tree(target)
                         remove_tree(target)
                 os.rmdir(name, dir_fd=fd)
             elif stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode):

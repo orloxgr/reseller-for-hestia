@@ -30,6 +30,46 @@ class FileTreeTests(unittest.TestCase):
             finally:
                 os.close(home_fd)
 
+    def test_read_only_nested_folder_preserves_earlier_siblings(self):
+        from src import fs_worker
+
+        with tempfile.TemporaryDirectory() as home:
+            root = Path(home)
+            (root / 'contents/nested').mkdir(parents=True)
+            (root / 'contents/first.txt').write_text('first', encoding='utf-8')
+            (root / 'contents/nested/last.txt').write_text('last', encoding='utf-8')
+            home_fd = os.open(home, os.O_PATH | os.O_DIRECTORY)
+            try:
+                with mock.patch.object(fs_worker.os, 'access', side_effect=[True, True, False]):
+                    with self.assertRaisesRegex(fs_worker.Refused, 'cannot delete'):
+                        fs_worker.operate(dict(home_fd=home_fd, action='fs-delete-tree',
+                                               path='contents', confirm='contents'))
+                self.assertEqual((root / 'contents/first.txt').read_text(encoding='utf-8'), 'first')
+                self.assertEqual((root / 'contents/nested/last.txt').read_text(encoding='utf-8'), 'last')
+            finally:
+                os.close(home_fd)
+
+    def test_deep_tree_refuses_before_removing_root_file(self):
+        from src import fs_worker
+
+        with tempfile.TemporaryDirectory() as home:
+            root = Path(home)
+            tree = root / 'contents'
+            tree.mkdir()
+            (tree / 'keep.txt').write_text('keep', encoding='utf-8')
+            cursor = tree
+            for _ in range(fs_worker.MAX_DELETE_DEPTH):
+                cursor = cursor / 'd'
+                cursor.mkdir()
+            home_fd = os.open(home, os.O_PATH | os.O_DIRECTORY)
+            try:
+                with self.assertRaisesRegex(fs_worker.Refused, 'nesting exceeds'):
+                    fs_worker.operate(dict(home_fd=home_fd, action='fs-delete-tree',
+                                           path='contents', confirm='contents'))
+                self.assertEqual((tree / 'keep.txt').read_text(encoding='utf-8'), 'keep')
+            finally:
+                os.close(home_fd)
+
     def test_nested_copy_and_confirmed_delete(self):
         from src import fs_worker
 
