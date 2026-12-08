@@ -28,6 +28,7 @@ class ReleaseBuilderTests(unittest.TestCase):
                 directory.mkdir()
                 (directory / file).write_text('fixture\n')
             subprocess.run(['git', 'init', '-q'], cwd=root, check=True)
+            subprocess.run(['git', 'config', 'core.autocrlf', 'true'], cwd=root, check=True)
             subprocess.run(['git', 'add', '--', '.'], cwd=root, check=True)
             with patch.object(builder, 'ROOT', root), patch.object(builder, 'OUTPUT', root / 'dist'):
                 tracked = builder.tracked_files()
@@ -36,12 +37,23 @@ class ReleaseBuilderTests(unittest.TestCase):
                 asset.parent.mkdir()
                 asset.write_text('fixture\n')
                 subprocess.run(['git', 'add', '--', 'panel/assets/theme.css'], cwd=root, check=True)
+                panel = root / 'panel/index.php'
+                panel.write_bytes(b'fixture\r\n')
                 builder.main()
                 archive = root / 'dist/reseller-for-hestia-0.1.0.tar.gz'
                 original = archive.read_bytes()
                 with tarfile.open(archive, 'r:gz') as package:
                     self.assertIn('reseller-for-hestia-0.1.0/panel/assets/theme.css',
                                   package.getnames())
+                    self.assertEqual(package.extractfile(
+                        'reseller-for-hestia-0.1.0/panel/index.php').read(), b'fixture\n')
+                panel.write_bytes(b'fixture\n')
+                builder.main()
+                self.assertEqual(archive.read_bytes(), original)
+                panel.write_text('unstaged change\n')
+                with self.assertRaisesRegex(RuntimeError, 'Unstaged release changes'):
+                    builder.main()
+                panel.write_bytes(b'fixture\n')
                 for name in ('private.py', 'private.txt'):
                     private = root / 'src' / name
                     private.write_text('private data\n')

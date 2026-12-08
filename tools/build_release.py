@@ -26,9 +26,21 @@ def tracked_files():
                           capture_output=True, text=True, check=True).stdout.strip()
     if Path(root).resolve() != ROOT.resolve():
         raise RuntimeError('Build from the addon Git repository root.')
-    result = subprocess.run(['git', 'ls-files', '-z'], cwd=ROOT,
+    result = subprocess.run(['git', 'ls-files', '--stage', '-z'], cwd=ROOT,
                             capture_output=True, check=True)
-    return {os.fsdecode(name) for name in result.stdout.split(b'\0') if name}
+    tracked = {}
+    for entry in result.stdout.split(b'\0'):
+        if not entry:
+            continue
+        metadata, name = entry.split(b'\t', 1)
+        mode, object_id, stage = metadata.split()
+        relative = os.fsdecode(name)
+        if stage != b'0' or relative in tracked:
+            raise RuntimeError(f'Unmerged release index entry: {relative}')
+        if mode not in (b'100644', b'100755'):
+            raise RuntimeError(f'Unsupported release index entry: {relative}')
+        tracked[relative] = object_id.decode('ascii')
+    return tracked
 
 
 def files(tracked):
@@ -92,7 +104,12 @@ def main():
     if not isinstance(version, str) or not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', version):
         raise RuntimeError('Invalid addon version.')
     name = f'reseller-for-hestia-{version}'
-    selected = list(files(tracked_files()))
+    tracked = tracked_files()
+    selected = list(files(tracked))
+    selected_names = [path.relative_to(ROOT).as_posix() for path in selected]
+    changed = subprocess.run(['git', 'diff', '--quiet', '--', *selected_names], cwd=ROOT)
+    if changed.returncode:
+        raise RuntimeError('Unstaged release changes; stage or revert before building.')
     OUTPUT.mkdir(exist_ok=True)
     archive_path = OUTPUT / (name + '.tar.gz')
     fd, temporary_name = tempfile.mkstemp(prefix='.reseller-release-', suffix='.tmp', dir=OUTPUT)
@@ -101,9 +118,9 @@ def main():
         with os.fdopen(fd, 'wb') as output:
             with gzip.GzipFile(filename='', mode='wb', fileobj=output, mtime=0) as compressed:
                 with tarfile.open(fileobj=compressed, mode='w', format=tarfile.PAX_FORMAT) as archive:
-                    for path in selected:
-                        payload = path.read_bytes()
-                        relative = path.relative_to(ROOT).as_posix()
+                    for relative in selected_names:
+                        payload = subprocess.run(['git', 'cat-file', 'blob', tracked[relative]],
+                                                 cwd=ROOT, capture_output=True, check=True).stdout
                         info = tarfile.TarInfo(name + '/' + relative)
                         info.size = len(payload)
                         info.mtime = 0
