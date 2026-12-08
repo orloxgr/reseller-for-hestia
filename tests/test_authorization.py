@@ -753,6 +753,27 @@ class AuthorizationTests(unittest.TestCase):
         with self.assertRaises(reseller.Refused):
             self.request('resellerone', 'cron-notifications-disable', customer='clientone')
 
+    def test_cron_list_preserves_native_command_backslashes(self):
+        cron_dir = self.service.hestia / 'data/users/clientone'
+        cron_dir.mkdir(parents=True)
+        (cron_dir / 'cron.conf').write_text(
+            "JOB='1' MIN='*' HOUR='*' DAY='*' MONTH='*' WDAY='*' "
+            "CMD='printf %quote%\\n%quote% > proof' SUSPENDED='no' "
+            "TIME='12:00:00' DATE='2026-01-01'\n")
+        def runner(*args):
+            self.commands.append(args)
+            if args[0] == 'v-list-user':
+                return json.dumps({'clientone': {'CRON_REPORTS': 'yes'}})
+            if args[0] == 'v-list-cron-jobs':
+                return json.dumps({'1': {'CMD': "printf 'n' > proof", 'SUSPENDED': 'no'}})
+            return ''
+        self.service.runner = runner
+        with self.assertRaises(reseller.Refused):
+            self.request('resellerone', 'cron-list', customer='clienttwo')
+        self.assertEqual(self.commands, [])
+        result = self.request('resellerone', 'cron-list', customer='clientone')
+        self.assertEqual(result['jobs']['1']['CMD'], "printf '\\n' > proof")
+
     def test_customer_panel_preferences_use_hestia_options(self):
         def runner(*args):
             self.commands.append(args)

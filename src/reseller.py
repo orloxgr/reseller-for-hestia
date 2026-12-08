@@ -706,6 +706,30 @@ class Service:
     def cron_job(self, request):
         return identifier(request.get('job'), re.compile(r'^[1-9][0-9]{0,8}$'), 'cron job')
 
+    def cron_commands(self, username):
+        """Recover command text that Hestia's JSON listing loses while parsing backslashes."""
+        path = self.hestia / 'data/users' / username / 'cron.conf'
+        if path.is_symlink():
+            raise Refused('Customer CRON configuration is unavailable.')
+        if not path.exists():
+            return {}
+        try:
+            if not path.is_file() or path.stat().st_size > 8 * 1024 * 1024:
+                raise Refused('Customer CRON configuration is unavailable.')
+            lines = path.read_text(encoding='utf-8').splitlines()
+        except (OSError, UnicodeError) as exc:
+            raise Refused('Customer CRON configuration is unavailable.') from exc
+        commands = {}
+        for line in lines:
+            match = re.fullmatch(
+                r"JOB='([1-9][0-9]{0,8})' MIN='[^']*' HOUR='[^']*' DAY='[^']*' "
+                r"MONTH='[^']*' WDAY='[^']*' CMD='([^']*)' SUSPENDED='(?:yes|no)' "
+                r"TIME='[^']*' DATE='[^']*'", line)
+            if match is None or match[1] in commands:
+                return {}
+            commands[match[1]] = match[2].replace('%quote%', "'")
+        return commands
+
     def _secret(self, password, minimum=12):
         if (not isinstance(password, str) or not (minimum <= len(password) <= 256)
                 or any(ord(char) < 32 for char in password)):
@@ -4572,6 +4596,10 @@ class Service:
                     raise Refused('Could not read Hestia cron jobs.') from exc
                 if not isinstance(jobs, dict):
                     raise Refused('Unexpected Hestia cron response.')
+                commands = self.cron_commands(username)
+                for job_id, item in jobs.items():
+                    if job_id in commands and isinstance(item, dict):
+                        item['CMD'] = commands[job_id]
                 return dict(customer=username, jobs=jobs,
                             notifications_enabled=user_data['CRON_REPORTS'] == 'yes')
             if action in ('cron-notifications-enable', 'cron-notifications-disable'):
