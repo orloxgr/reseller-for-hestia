@@ -160,6 +160,39 @@ class AuthorizationTests(unittest.TestCase):
                 self.request('resellerone', 'resource-list-all', kind='web', query='bad\nsearch')
             self.assertEqual(calls, [('clientone', 'web'), ('clientthree', 'web')] * 4)
 
+    def test_aggregate_resources_supports_each_owned_service(self):
+        calls = []
+
+        def native_resources(username, kind):
+            calls.append((username, kind))
+            self.assertEqual(username, 'clientone')
+            return {kind + '-owned': {'SUSPENDED': 'no'}}
+
+        for kind in ('web', 'dns', 'mail', 'db', 'backup'):
+            with self.subTest(kind=kind), \
+                 mock.patch.object(self.service, 'services', return_value={kind: True}), \
+                 mock.patch.object(self.service, '_resource', side_effect=native_resources):
+                result = self.request('resellerone', 'resource-list-all', kind=kind)
+                self.assertEqual((result['total'], result['rows'][0]['customer'],
+                                  result['rows'][0]['name']),
+                                 (1, 'clientone', kind + '-owned'))
+        self.assertEqual(calls, [('clientone', kind)
+                                 for kind in ('web', 'dns', 'mail', 'db', 'backup')])
+
+        cron_calls = []
+
+        def cron_jobs(request):
+            cron_calls.append(request)
+            self.assertEqual((request['action'], request['customer']), ('cron-list', 'clientone'))
+            return {'jobs': {'1': {'CMD': 'echo owned'}}}
+
+        with mock.patch.object(self.service, 'services', return_value={'cron': True}), \
+             mock.patch.object(self.service, 'dispatch', side_effect=cron_jobs):
+            result = self.service.aggregate_resources('resellerone', {'kind': 'cron'})
+        self.assertEqual((result['total'], result['rows'][0]['customer'],
+                          result['rows'][0]['name']), (1, 'clientone', '1'))
+        self.assertEqual(len(cron_calls), 1)
+
     def test_incremental_snapshots_follow_admin_policy_and_customer_ownership(self):
         key = self.service.hestia / 'data/users/clientone/restic.conf'
         key.parent.mkdir(parents=True)
