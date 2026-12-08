@@ -3549,6 +3549,37 @@ class Service:
             os.close(home_fd)
         return result.returncode
 
+    def selected_download(self, request):
+        if not isinstance(request, dict) or request.get('action') != 'fs-download-selected':
+            raise Refused('Invalid selected download request.')
+        actor = identifier(request.get('actor'), USER, 'actor')
+        role, _ = self.actor(actor)
+        if role != 'reseller':
+            raise Refused('Reseller access required.')
+        paths = request.get('paths')
+        if not isinstance(paths, list) or not 1 <= len(paths) <= 100:
+            raise Refused('Select between 1 and 100 files or folders.')
+        paths = [file_path(path) for path in paths]
+        if len(json.dumps(paths).encode('utf-8')) > 48000:
+            raise Refused('Selected file paths are too long.')
+        username, account, home_fd = self._file_context(actor, request)
+
+        def drop_privileges():
+            os.initgroups(username, account.pw_gid)
+            os.setgid(account.pw_gid)
+            os.setuid(account.pw_uid)
+
+        worker_request = dict(action='fs-download-selected', paths=paths, home_fd=home_fd)
+        try:
+            passed = (home_fd,) if self.runtime_lock_fd is None else (home_fd, self.runtime_lock_fd)
+            result = subprocess.run(['/usr/bin/python3', '-I', str(Path(__file__).with_name('fs_worker.py')),
+                                     '--download-selected'], input=json.dumps(worker_request), text=True,
+                                    stdout=sys.stdout.buffer, stderr=subprocess.DEVNULL, timeout=3600,
+                                    check=False, preexec_fn=drop_privileges, pass_fds=passed, cwd='/')
+        finally:
+            os.close(home_fd)
+        return result.returncode
+
     def backup_download(self, request):
         if not isinstance(request, dict) or request.get('action') != 'backup-download':
             raise Refused('Invalid backup download request.')
@@ -4522,6 +4553,8 @@ def main():
             service.connect()
             if sys.argv[1:] == ['--download']:
                 return service.download(request)
+            if sys.argv[1:] == ['--download-selected']:
+                return service.selected_download(request)
             if sys.argv[1:] == ['--backup-download']:
                 return service.backup_download(request)
             if sys.argv[1:] == ['--web-log-download']:

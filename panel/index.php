@@ -143,6 +143,63 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['format'] ?? '') === 'termi
     exit;
 }
 
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'fs-download-selected') {
+    $customer = $_POST['customer'] ?? null;
+    $paths = $_POST['paths'] ?? null;
+    if ($readOnly || !is_string($_POST['token'] ?? null) ||
+        !hash_equals((string) ($_SESSION['token'] ?? ''), $_POST['token']) ||
+        !is_string($customer) || !is_array($paths) || count($paths) < 1 || count($paths) > 100 ||
+        count(array_filter($paths, 'is_string')) !== count($paths)) {
+        http_response_code(403);
+        exit('Selected download refused.');
+    }
+    $request = json_encode(['actor' => $actor, 'action' => 'fs-download-selected',
+                            'customer' => $customer, 'paths' => array_values($paths)], JSON_THROW_ON_ERROR);
+    if (strlen($request) > 65536) {
+        http_response_code(400);
+        exit('Selected paths are too long.');
+    }
+    session_write_close();
+    set_time_limit(0);
+    $pipes = [];
+    $process = proc_open(['/usr/bin/sudo', '-n', $root . '/bin/v-reseller-hestia', '--download-selected'],
+                         [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
+                         $pipes, null, ['PATH' => '/usr/bin:/bin']);
+    if (!is_resource($process)) {
+        http_response_code(503);
+        exit('Download service is unavailable.');
+    }
+    for ($offset = 0, $length = strlen($request); $offset < $length;) {
+        $written = fwrite($pipes[0], substr($request, $offset));
+        if ($written === false || $written === 0) break;
+        $offset += $written;
+    }
+    fclose($pipes[0]);
+    $head = fgets($pipes[1], 4096);
+    $meta = is_string($head) ? json_decode($head, true) : null;
+    if (!is_array($meta) || empty($meta['ok']) || ($meta['stream'] ?? null) !== true) {
+        fclose($pipes[1]);
+        fclose($pipes[2]);
+        proc_close($process);
+        http_response_code(403);
+        exit($escape($meta['error'] ?? 'Selected download refused.'));
+    }
+    header('Content-Type: application/zip');
+    header('X-Content-Type-Options: nosniff');
+    header('X-Accel-Buffering: no');
+    header('Content-Disposition: attachment; filename="selected.zip"');
+    while (!feof($pipes[1])) {
+        $chunk = fread($pipes[1], 65536);
+        if ($chunk === false || connection_aborted()) break;
+        echo $chunk;
+        flush();
+    }
+    fclose($pipes[1]);
+    fclose($pipes[2]);
+    proc_close($process);
+    exit;
+}
+
 if ($_SERVER['REQUEST_METHOD'] === 'GET' &&
     (isset($_GET['download']) || isset($_GET['preview']) || isset($_GET['backup_download']) || isset($_GET['database_download']) || isset($_GET['web_log_download']))) {
     $customer = $_GET['customer'] ?? null;

@@ -827,6 +827,102 @@ def download(request):
             os.close(opened)
 
 
+def selected_zip(home_fd, paths, output, ready=None):
+    items = batch_check(home_fd, paths, '', 'fs-batch-delete')
+    counters = {'entries': 0, 'bytes': 0}
+
+    class LimitedOutput:
+        def __init__(self, stream):
+            self.stream = stream
+            self.size = 0
+
+        def write(self, data):
+            self.size += len(data)
+            if self.size > MAX_ARCHIVE_OUTPUT_BYTES:
+                raise Refused('ZIP output exceeds the size limit.')
+            return self.stream.write(data)
+
+        def flush(self):
+            self.stream.flush()
+
+    def visit(parent_fd, name, archive_name, archive=None, depth=0):
+        components(name)
+        components(archive_name)
+        if depth > MAX_ARCHIVE_DEPTH:
+            raise Refused('Archive folder nesting is too deep.')
+        counters['entries'] += 1
+        if counters['entries'] > MAX_ARCHIVE_ENTRIES:
+            raise Refused('Archive has too many entries.')
+        info = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+        if stat.S_ISDIR(info.st_mode):
+            if archive is not None:
+                archive.writestr(archive_name + '/', b'')
+            child = os.open(name, DIRECTORY, dir_fd=parent_fd)
+            try:
+                for subname in sorted(os.listdir(child)):
+                    visit(child, subname, archive_name + '/' + subname, archive, depth + 1)
+            finally:
+                os.close(child)
+        elif stat.S_ISREG(info.st_mode):
+            counters['bytes'] += info.st_size
+            if counters['bytes'] > MAX_ARCHIVE_BYTES:
+                raise Refused('Archive source exceeds 4 GiB.')
+            if archive is not None:
+                opened = os.open(name, os.O_RDONLY | FILE, dir_fd=parent_fd)
+                try:
+                    actual = os.fstat(opened)
+                    if not stat.S_ISREG(actual.st_mode) or actual.st_size != info.st_size:
+                        raise Refused('Archive source changed during download.')
+                    with archive.open(archive_name, 'w', force_zip64=True) as stored:
+                        remaining = actual.st_size
+                        while remaining:
+                            block = os.read(opened, min(1024 * 1024, remaining))
+                            if not block:
+                                raise Refused('Archive source changed during download.')
+                            stored.write(block)
+                            remaining -= len(block)
+                        if os.read(opened, 1):
+                            raise Refused('Archive source changed during download.')
+                finally:
+                    os.close(opened)
+        else:
+            raise Refused('Archive contains an unsupported file.')
+
+    source_parts = [components(item['path']) for item in items]
+    with directory(home_fd, source_parts[0][:-1]) as source_dir:
+        for parts in source_parts:
+            visit(source_dir, parts[-1], parts[-1])
+        counters['entries'] = counters['bytes'] = 0
+        if ready is not None:
+            ready()
+        with zipfile.ZipFile(LimitedOutput(output), 'w', compression=zipfile.ZIP_DEFLATED,
+                             compresslevel=6, allowZip64=True) as archive:
+            for parts in source_parts:
+                visit(source_dir, parts[-1], parts[-1], archive)
+
+
+def selected_download(request):
+    if not isinstance(request, dict) or request.get('action') != 'fs-download-selected':
+        raise Refused('Invalid selected download request.')
+    paths = request.get('paths')
+    if not isinstance(paths, list) or len(json.dumps(paths).encode('utf-8')) > 48000:
+        raise Refused('Selected file paths are too long.')
+    started = False
+    def ready():
+        nonlocal started
+        sys.stdout.buffer.write(b'{"ok":true,"stream":true}\n')
+        sys.stdout.buffer.flush()
+        started = True
+    try:
+        selected_zip(request['home_fd'], paths, sys.stdout.buffer, ready=ready)
+        sys.stdout.buffer.flush()
+        return 0
+    except (Refused, OSError, RuntimeError, zipfile.LargeZipFile, BrokenPipeError):
+        if started:
+            return 1
+        raise
+
+
 def main():
     try:
         request = json.loads(sys.stdin.buffer.read(65537))
@@ -835,6 +931,8 @@ def main():
         if sys.argv[1:] == ['--download']:
             download(request)
             return 0
+        if sys.argv[1:] == ['--download-selected']:
+            return selected_download(request)
         if len(sys.argv) == 3 and sys.argv[1] == '--job' and JOB_ID.fullmatch(sys.argv[2]):
             if request.get('job_id') != sys.argv[2] or request.get('action') not in (
                     'fs-archive-create', 'fs-archive-extract', 'fs-archive-cleanup',

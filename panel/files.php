@@ -50,6 +50,7 @@ $parentPath = str_contains($filePath, '/') ? substr($filePath, 0, (int) strrpos(
 <input type="hidden" name="token" value="<?= $escape($token) ?>"><input type="hidden" name="customer" value="<?= $escape($selectedCustomer) ?>">
 <p>Choose up to 100 files or folders from this page.</p>
 <label>ZIP destination within home<input name="destination" value="<?= $escape($filePath === '' ? 'selected.zip' : $filePath . '/selected.zip') ?>"></label><button name="action" value="fs-archive-create" <?= $readOnly ? 'disabled' : '' ?>>Create ZIP</button>
+<button name="action" value="fs-download-selected" <?= $readOnly ? 'disabled' : '' ?>>Download selected ZIP</button>
 <label>Copy or move to folder within home (blank means home)<input name="target_folder" placeholder="web/example.com/public_html/other"></label><button name="action" value="fs-batch-copy" <?= $readOnly ? 'disabled' : '' ?>>Copy selected</button><button name="action" value="fs-batch-move" <?= $readOnly ? 'disabled' : '' ?>>Move selected</button>
 <label>To permanently delete the selected files and folders with all contents, type DELETE SELECTED<input name="confirm"></label><button name="action" value="fs-batch-delete" <?= $readOnly ? 'disabled' : '' ?>>Delete selected</button>
 </form>

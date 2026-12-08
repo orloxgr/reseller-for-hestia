@@ -1,6 +1,7 @@
 """Archive boundary tests run on Linux, using the same dir-fd operations as the worker."""
 
 import importlib.util
+import io
 import os
 from pathlib import Path
 import tempfile
@@ -27,6 +28,37 @@ class ArchiveTests(unittest.TestCase):
     def request(self, action, path, destination):
         return self.worker.operate(dict(home_fd=self.fd, action=action, path=path,
                                         destination=destination))
+
+    def test_selected_streamed_zip_has_no_customer_archive(self):
+        (self.home / 'first.txt').write_text('one')
+        folder = self.home / 'folder'
+        folder.mkdir()
+        (folder / 'second.txt').write_text('two')
+
+        class NonSeekable(io.BytesIO):
+            def seekable(self):
+                return False
+            def seek(self, *args):
+                raise io.UnsupportedOperation()
+
+        stream = NonSeekable()
+        ready = []
+        self.worker.selected_zip(self.fd, ['first.txt', 'folder'], stream,
+                                 ready=lambda: ready.append(True))
+        self.assertEqual(ready, [True])
+        with zipfile.ZipFile(io.BytesIO(stream.getvalue())) as archive:
+            self.assertEqual(archive.read('first.txt'), b'one')
+            self.assertEqual(archive.read('folder/second.txt'), b'two')
+        self.assertEqual(sorted(path.name for path in self.home.iterdir()), ['first.txt', 'folder'])
+
+    def test_selected_stream_refuses_link_before_response(self):
+        (self.home / 'real.txt').write_text('one')
+        (self.home / 'linked.txt').symlink_to('real.txt')
+        ready = []
+        with self.assertRaises(self.worker.Refused):
+            self.worker.selected_zip(self.fd, ['real.txt', 'linked.txt'], io.BytesIO(),
+                                     ready=lambda: ready.append(True))
+        self.assertEqual(ready, [])
 
     def test_round_trip_and_existing_destination(self):
         source = self.home / 'source'
