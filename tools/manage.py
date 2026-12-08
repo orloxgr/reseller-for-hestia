@@ -128,7 +128,7 @@ def cleanup_archive_staging():
     spec = importlib.util.spec_from_file_location('reseller_cleanup', ACTIVE / 'src/reseller.py')
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    service = module.Service()
+    service = module.Service(hestia=HESTIA, state=STATE)
     service.connect()
     try:
         exists = service.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='archive_jobs'").fetchone()
