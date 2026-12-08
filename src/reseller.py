@@ -3180,6 +3180,21 @@ class Service:
                     raise Refused('Discard-all cannot be combined with forwarding.')
                 if forward_only and not forwards:
                     raise Refused('Forward-only requires a forwarding address.')
+                existing = self._json_cli('v-list-mail-accounts', username, domain)
+                occupied = set()
+                for existing_name, details in existing.items():
+                    if not isinstance(existing_name, str) or not isinstance(details, dict):
+                        raise Refused('Mail account list is unavailable.')
+                    native_aliases = details.get('ALIAS', '')
+                    if not isinstance(native_aliases, str):
+                        raise Refused('Mail account list is unavailable.')
+                    occupied.add(existing_name.casefold())
+                    occupied.update(alias.strip().casefold() for alias in native_aliases.split(',')
+                                    if alias.strip())
+                if account.casefold() in occupied:
+                    raise Refused('Mailbox name already exists in this mail domain.')
+                if any(alias.casefold() in occupied for alias in aliases):
+                    raise Refused('Alias already exists in this mail domain.')
                 secret = self._secret(password)
                 try:
                     self.runner('v-add-mail-account', username, domain, account, secret, quota)
@@ -3191,6 +3206,7 @@ class Service:
                     if discard:
                         self.runner('v-add-mail-account-forward', username, domain, account,
                                     ':blackhole:')
+                        self.runner('v-add-mail-account-fwd-only', username, domain, account)
                     else:
                         for forward in forwards:
                             self.runner('v-add-mail-account-forward', username, domain, account,
@@ -3242,8 +3258,10 @@ class Service:
                     self.runner('v-delete-mail-account-autoreply', username, domain, account)
                 elif operation in ('forward-only-enable', 'forward-only-disable'):
                     forwards = [address for address in item.get('FWD', '').split(',') if address]
+                    if ':blackhole:' in forwards:
+                        raise Refused('Use the discard-all control for this mailbox.')
                     if operation == 'forward-only-enable':
-                        if not forwards or ':blackhole:' in forwards or item.get('FWD_ONLY') == 'yes':
+                        if not forwards or item.get('FWD_ONLY') == 'yes':
                             raise Refused('A normal forwarding address is required to enable forward-only.')
                         self.runner('v-add-mail-account-fwd-only', username, domain, account)
                     else:
@@ -3253,15 +3271,29 @@ class Service:
                 elif operation in ('discard-enable', 'discard-disable'):
                     forwards = [address for address in item.get('FWD', '').split(',') if address]
                     if operation == 'discard-enable':
-                        if forwards or item.get('FWD_ONLY') == 'yes':
+                        if forwards not in ([], [':blackhole:']) or item.get('FWD_ONLY') == 'yes':
                             raise Refused('Remove forwarding addresses and disable forward-only first.')
                         self._confirm(request, account)
-                        self.runner('v-add-mail-account-forward', username, domain, account, ':blackhole:')
+                        if not forwards:
+                            self.runner('v-add-mail-account-forward', username, domain, account,
+                                        ':blackhole:')
+                        try:
+                            self.runner('v-add-mail-account-fwd-only', username, domain, account)
+                        except Exception as exc:
+                            raise Refused('Discard-all did not complete. Review the mailbox before retrying.') from exc
                     else:
                         if forwards != [':blackhole:']:
                             raise Refused('Discard-all is not enabled.')
                         self._confirm(request, account)
-                        self.runner('v-delete-mail-account-forward', username, domain, account, ':blackhole:')
+                        try:
+                            if item.get('FWD_ONLY') == 'yes':
+                                self.runner('v-delete-mail-account-fwd-only', username, domain,
+                                            account)
+                            self.runner('v-delete-mail-account-forward', username, domain,
+                                        account, ':blackhole:')
+                        except Exception as exc:
+                            raise Refused('Discard-all removal did not finish. '
+                                          'Review the mailbox before retrying.') from exc
                 elif operation.startswith('alias-'):
                     alias = self._field(request, 'alias', LOCAL)
                     aliases = item.get('ALIAS', '').split(',')

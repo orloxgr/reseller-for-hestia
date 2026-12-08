@@ -1307,12 +1307,15 @@ class AuthorizationTests(unittest.TestCase):
 
     def test_mail_delivery_modes_require_ownership_and_safe_transitions(self):
         account = {'FWD': '', 'FWD_ONLY': 'no'}
+        fail_delete = {'value': False}
         def runner(*args):
             self.commands.append(args)
             if args[0] == 'v-list-mail-domains':
                 return json.dumps({'site.example': {}})
             if args[0] == 'v-list-mail-accounts':
                 return json.dumps({'alice': account})
+            if args[0] == 'v-delete-mail-account-forward' and fail_delete['value']:
+                raise reseller.Refused('native deletion failed')
             return ''
         self.service.runner = runner
         def change(operation, customer='clientone', **fields):
@@ -1326,14 +1329,32 @@ class AuthorizationTests(unittest.TestCase):
         with self.assertRaises(reseller.Refused):
             change('discard-enable', confirm='wrong')
         change('discard-enable', confirm='alice')
-        self.assertIn(('v-add-mail-account-forward', 'clientone', 'site.example',
-                       'alice', ':blackhole:'), self.commands)
+        self.assertEqual(self.commands[-2:], [
+            ('v-add-mail-account-forward', 'clientone', 'site.example', 'alice', ':blackhole:'),
+            ('v-add-mail-account-fwd-only', 'clientone', 'site.example', 'alice')])
         account['FWD'] = ':blackhole:'
+        account['FWD_ONLY'] = 'yes'
         with self.assertRaises(reseller.Refused):
             change('forward-add', forward='owner@example.net')
+        with self.assertRaises(reseller.Refused):
+            change('forward-only-disable')
+        fail_delete['value'] = True
+        with self.assertRaisesRegex(reseller.Refused, 'removal did not finish'):
+            change('discard-disable', confirm='alice')
+        self.assertEqual(self.commands[-2:], [
+            ('v-delete-mail-account-fwd-only', 'clientone', 'site.example', 'alice'),
+            ('v-delete-mail-account-forward', 'clientone', 'site.example', 'alice', ':blackhole:')])
+        fail_delete['value'] = False
+        account['FWD_ONLY'] = 'no'
         change('discard-disable', confirm='alice')
-        self.assertIn(('v-delete-mail-account-forward', 'clientone', 'site.example',
-                       'alice', ':blackhole:'), self.commands)
+        self.assertEqual(self.commands[-1],
+                         ('v-delete-mail-account-forward', 'clientone', 'site.example',
+                          'alice', ':blackhole:'))
+        before = len(self.commands)
+        change('discard-enable', confirm='alice')
+        self.assertEqual([args for args in self.commands[before:]
+                          if args[0].startswith('v-add-mail-account')], [
+            ('v-add-mail-account-fwd-only', 'clientone', 'site.example', 'alice')])
         account['FWD'] = 'owner@example.net'
         change('forward-only-enable')
         self.assertIn(('v-add-mail-account-fwd-only', 'clientone', 'site.example', 'alice'),
@@ -1347,11 +1368,14 @@ class AuthorizationTests(unittest.TestCase):
 
     def test_mailbox_creation_options_validate_before_add_and_report_partial_failure(self):
         fail_alias = {'value': False}
+        existing = {}
         secret = Path(self.temporary.name) / 'mail-secret'
         def runner(*args):
             self.commands.append(args)
             if args[0] == 'v-list-mail-domains':
                 return json.dumps({'site.example': {}})
+            if args[0] == 'v-list-mail-accounts':
+                return json.dumps(existing)
             if args[0] == 'v-add-mail-account-alias' and fail_alias['value']:
                 raise reseller.Refused('native alias failure')
             return ''
@@ -1369,6 +1393,12 @@ class AuthorizationTests(unittest.TestCase):
                 self.request('resellerone', 'resource-change', **(base | invalid))
         with self.assertRaises(reseller.Refused):
             self.request('resellertwo', 'resource-change', **base)
+        existing['bob'] = {'ALIAS': 'sales,contact'}
+        with self.assertRaisesRegex(reseller.Refused, 'Alias already exists'):
+            self.request('resellerone', 'resource-change', **(base | {'aliases': 'sales'}))
+        with self.assertRaisesRegex(reseller.Refused, 'Mailbox name already exists'):
+            self.request('resellerone', 'resource-change', **(base | {'account': 'BOB'}))
+        existing.clear()
         self.assertFalse(any(args[0] == 'v-add-mail-account' for args in self.commands))
         options = dict(quota='500', aliases='sales, contact',
                        forwards='owner@example.net\nother@example.org', forward_only='yes')
@@ -1385,6 +1415,17 @@ class AuthorizationTests(unittest.TestCase):
             ('v-add-mail-account-forward', 'clientone', 'site.example', 'alice', 'other@example.org'),
             ('v-add-mail-account-fwd-only', 'clientone', 'site.example', 'alice'),
         ])
+        before = len(self.commands)
+        secret.write_text('mail-secret-123\n')
+        with mock.patch.object(self.service, '_secret', return_value=str(secret)):
+            self.request('resellerone', 'resource-change',
+                         **(base | {'account': 'discard', 'discard_all': 'yes'}))
+        self.assertEqual([args for args in self.commands[before:]
+                          if args[0].startswith('v-add-mail-account')], [
+            ('v-add-mail-account', 'clientone', 'site.example', 'discard', str(secret), 'unlimited'),
+            ('v-add-mail-account-forward', 'clientone', 'site.example', 'discard', ':blackhole:'),
+            ('v-add-mail-account-fwd-only', 'clientone', 'site.example', 'discard')])
+        self.assertFalse(secret.exists())
         fail_alias['value'] = True
         secret.write_text('mail-secret-123\n')
         with mock.patch.object(self.service, '_secret', return_value=str(secret)):

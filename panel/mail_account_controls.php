@@ -2,14 +2,16 @@
 declare(strict_types=1);
 
 $forwardList = array_values(array_filter(explode(',', (string) ($item['FWD'] ?? ''))));
-$discardAll = $forwardList === [':blackhole:'];
-$mixedDiscard = in_array(':blackhole:', $forwardList, true) && !$discardAll;
+$discardConfigured = $forwardList === [':blackhole:'];
+$discardActive = $discardConfigured && ($item['FWD_ONLY'] ?? '') === 'yes';
+$mixedDiscard = in_array(':blackhole:', $forwardList, true) && !$discardConfigured;
 ?>
-<details><summary>Delivery and forwarding<?= $discardAll ? ' (discarding all mail)' : '' ?></summary>
+<details><summary>Delivery and forwarding<?= $discardActive ? ' (discarding all mail)' : ($discardConfigured ? ' (discard-all incomplete)' : '') ?></summary>
 <?php if ($mixedDiscard): ?>
 <p class="notice error">This mailbox has conflicting forwarding settings. Ask the administrator to correct them.</p>
-<?php elseif ($discardAll): ?>
-<form method="post" action="<?= $url ?>"><input type="hidden" name="token" value="<?= $escape($token) ?>"><input type="hidden" name="customer" value="<?= $escape($selectedCustomer) ?>"><input type="hidden" name="action" value="resource-change"><input type="hidden" name="kind" value="mail-accounts"><input type="hidden" name="domain" value="<?= $escape($domain) ?>"><input type="hidden" name="account" value="<?= $escape($name) ?>"><input type="hidden" name="operation" value="discard-disable"><label class="form-label">Type <?= $escape($name) ?><input class="form-control" name="confirm" required></label><button class="button" <?= $readOnly ? 'disabled' : '' ?>>Stop discarding mail</button></form>
+<?php elseif ($discardConfigured): ?>
+<?php if (!$discardActive): ?><p class="notice error">Hestia is still storing mail in this mailbox. Complete discard-all to stop local delivery.</p><?php endif; ?>
+<form method="post" action="<?= $url ?>"><input type="hidden" name="token" value="<?= $escape($token) ?>"><input type="hidden" name="customer" value="<?= $escape($selectedCustomer) ?>"><input type="hidden" name="action" value="resource-change"><input type="hidden" name="kind" value="mail-accounts"><input type="hidden" name="domain" value="<?= $escape($domain) ?>"><input type="hidden" name="account" value="<?= $escape($name) ?>"><input type="hidden" name="operation" value="<?= $discardActive ? 'discard-disable' : 'discard-enable' ?>"><label class="form-label">Type <?= $escape($name) ?><input class="form-control" name="confirm" required></label><button class="button" <?= $readOnly ? 'disabled' : '' ?>><?= $discardActive ? 'Stop discarding mail' : 'Complete discard-all' ?></button></form>
 <?php else: ?>
 <?php foreach ($forwardList as $forward): ?>
 <form method="post" action="<?= $url ?>"><input type="hidden" name="token" value="<?= $escape($token) ?>"><input type="hidden" name="customer" value="<?= $escape($selectedCustomer) ?>"><input type="hidden" name="action" value="resource-change"><input type="hidden" name="kind" value="mail-accounts"><input type="hidden" name="domain" value="<?= $escape($domain) ?>"><input type="hidden" name="account" value="<?= $escape($name) ?>"><input type="hidden" name="operation" value="forward-delete"><input type="hidden" name="forward" value="<?= $escape($forward) ?>"><label class="form-label">Type <?= $escape($forward) ?><input class="form-control" name="confirm" required></label><button class="button" <?= $readOnly || (($item['FWD_ONLY'] ?? '') === 'yes' && count($forwardList) === 1) ? 'disabled' : '' ?>>Remove forward</button></form>
