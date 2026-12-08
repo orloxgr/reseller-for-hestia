@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import sqlite3
 import sys
 import tempfile
 import time
@@ -56,6 +57,26 @@ class AuthorizationTests(unittest.TestCase):
 
     def request(self, actor, action, **fields):
         return self.service.dispatch(dict(actor=actor, action=action, **fields))
+
+    def test_existing_archive_jobs_gain_batch_column_without_losing_history(self):
+        legacy_state = Path(self.temporary.name) / 'legacy-state'
+        legacy_state.mkdir()
+        legacy_db = sqlite3.connect(legacy_state / 'state.sqlite3')
+        legacy_db.execute("CREATE TABLE archive_jobs (id TEXT PRIMARY KEY, reseller TEXT NOT NULL, "
+                          "customer TEXT NOT NULL, identity TEXT NOT NULL, action TEXT NOT NULL, "
+                          "path TEXT NOT NULL, destination TEXT NOT NULL, status TEXT NOT NULL, "
+                          "message TEXT NOT NULL, pid INTEGER, created_at INTEGER NOT NULL, "
+                          "updated_at INTEGER NOT NULL)")
+        legacy_db.execute('INSERT INTO archive_jobs VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
+                          ('a' * 32, 'resellerone', 'clientone', 'client-1',
+                           'fs-archive-create', 'data', 'data.zip', 'done', '', None, 1, 1))
+        legacy_db.commit()
+        legacy_db.close()
+        migrated = reseller.Service(hestia=self.service.hestia, state=legacy_state)
+        migrated.connect()
+        self.addCleanup(migrated.db.close)
+        record = migrated.db.execute('SELECT path,paths_json FROM archive_jobs').fetchone()
+        self.assertEqual((record['path'], record['paths_json']), ('data', None))
 
     def test_disabled_native_services_are_not_treated_as_enabled(self):
         path = self.service.hestia / 'conf/hestia.conf'
@@ -404,7 +425,7 @@ class AuthorizationTests(unittest.TestCase):
 
     def test_archive_status_is_owned_and_active_job_blocks_customer_removal(self):
         now = int(time.time())
-        self.service.db.execute('INSERT INTO archive_jobs VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
+        self.service.db.execute('INSERT INTO archive_jobs (id,reseller,customer,identity,action,path,destination,status,message,pid,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
                                 ('a' * 32, 'resellerone', 'clientone', 'client-1',
                                  'fs-archive-create', 'data', 'data.zip', 'queued', '', None, now, now))
         with self.assertRaises(reseller.Refused):
@@ -421,7 +442,7 @@ class AuthorizationTests(unittest.TestCase):
     def test_transfer_cleans_archive_history_before_changing_owner(self):
         now = int(time.time())
         for job_id, status in (('a' * 32, 'done'), ('b' * 32, 'failed')):
-            self.service.db.execute('INSERT INTO archive_jobs VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
+            self.service.db.execute('INSERT INTO archive_jobs (id,reseller,customer,identity,action,path,destination,status,message,pid,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
                                     (job_id, 'resellerone', 'clientone', 'client-1',
                                      'fs-archive-create', 'data', 'data.zip', status, '', None, now, now))
         self.request('admin', 'update-reseller', reseller='resellertwo',
@@ -438,7 +459,7 @@ class AuthorizationTests(unittest.TestCase):
 
     def test_transfer_keeps_old_owner_if_archive_cleanup_fails(self):
         now = int(time.time())
-        self.service.db.execute('INSERT INTO archive_jobs VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
+        self.service.db.execute('INSERT INTO archive_jobs (id,reseller,customer,identity,action,path,destination,status,message,pid,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
                                 ('c' * 32, 'resellerone', 'clientone', 'client-1',
                                  'fs-archive-extract', 'data.zip', 'data', 'failed', '', None, now, now))
         self.request('admin', 'update-reseller', reseller='resellertwo',

@@ -46,12 +46,13 @@ $parentPath = str_contains($filePath, '/') ? substr($filePath, 0, (int) strrpos(
 <?php if ($page > 0): ?><a href="<?= $pageLink ?>&amp;page=<?= $page - 1 ?>">Previous</a><?php endif; ?>
 <?php if (($page + 1) * $pageSize < $total): ?><a href="<?= $pageLink ?>&amp;page=<?= $page + 1 ?>">Next</a><?php endif; ?>
 </nav><?php endif; ?>
-<table><thead><tr><th>Name</th><th>Type</th><th>Size</th><th>Mode</th><th>Actions</th></tr></thead><tbody>
+<form id="reseller-archive-selection" method="post" action="<?= $current ?>"><input type="hidden" name="token" value="<?= $escape($token) ?>"><input type="hidden" name="action" value="fs-archive-create"><input type="hidden" name="customer" value="<?= $escape($selectedCustomer) ?>"><label>ZIP destination within home<input name="destination" value="<?= $escape($filePath === '' ? 'selected.zip' : $filePath . '/selected.zip') ?>" required></label><button <?= $readOnly ? 'disabled' : '' ?>>Create ZIP from selected items</button><small>Choose up to 100 files or folders from this page.</small></form>
+<table><thead><tr><th>Select</th><th>Name</th><th>Type</th><th>Size</th><th>Mode</th><th>Actions</th></tr></thead><tbody>
 <?php foreach (($files['entries'] ?? []) as $entry): if (!is_array($entry) || !is_string($entry['name'] ?? null)) continue;
     $name = $entry['name'];
     $path = $filePath === '' ? $name : $filePath . '/' . $name;
     $kind = $entry['kind'] ?? 'other'; ?>
-<tr><td><?= $escape($name) ?></td><td><?= $escape($kind) ?></td><td><?= $escape($entry['size'] ?? '') ?></td><td><?= $escape($entry['mode'] ?? '') ?></td><td>
+<tr><td><?php if (in_array($kind, ['directory', 'file'], true)): ?><input type="checkbox" form="reseller-archive-selection" name="paths[]" value="<?= $escape($path) ?>" aria-label="Select <?= $escape($name) ?>" <?= $readOnly ? 'disabled' : '' ?>><?php endif; ?></td><td><?= $escape($name) ?></td><td><?= $escape($kind) ?></td><td><?= $escape($entry['size'] ?? '') ?></td><td><?= $escape($entry['mode'] ?? '') ?></td><td>
 <?php if ($kind === 'directory'): ?><a href="<?= $base ?>&amp;path=<?= rawurlencode($path) ?>">Open</a><?php endif; ?>
 <?php if ($kind === 'file'): ?><a href="<?= $current ?>&amp;file=<?= rawurlencode($path) ?>">Edit</a> · <a href="<?= $current ?>&amp;download=<?= rawurlencode($path) ?>">Download</a><?php if (preg_match('/\.(png|jpe?g|gif|webp)$/i', $name)): ?> · <a href="<?= $current ?>&amp;preview=<?= rawurlencode($path) ?>" target="_blank" rel="noopener noreferrer">Preview</a><?php endif; ?><?php endif; ?>
 <?php if (in_array($kind, ['directory', 'file'], true)): ?>

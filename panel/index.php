@@ -286,6 +286,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if (isset($_POST['api_permissions']) && is_array($_POST['api_permissions'])) {
         $request['api_permissions'] = array_values($_POST['api_permissions']);
     }
+    if ($action === 'fs-archive-create' && isset($_POST['paths'])) {
+        $paths = $_POST['paths'];
+        if (!is_array($paths) || count($paths) < 1 || count($paths) > 100 ||
+            count(array_filter($paths, 'is_string')) !== count($paths)) {
+            $failure = 'Select between 1 and 100 files or folders.';
+        } else {
+            $request['paths'] = array_values($paths);
+        }
+    }
     if ($action === 'resource-change' && ($request['kind'] ?? '') === 'backup' &&
         ($request['operation'] ?? '') === 'restore-selected') {
         $selected = $_POST['selected'] ?? null;

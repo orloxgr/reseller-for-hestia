@@ -271,7 +271,8 @@ class Service:
                 message TEXT NOT NULL DEFAULT '',
                 pid INTEGER,
                 created_at INTEGER NOT NULL,
-                updated_at INTEGER NOT NULL
+                updated_at INTEGER NOT NULL,
+                paths_json TEXT
             );
             CREATE TABLE IF NOT EXISTS database_export_jobs (
                 id TEXT PRIMARY KEY,
@@ -299,6 +300,9 @@ class Service:
         export_columns = {row['name'] for row in self.db.execute('PRAGMA table_info(database_export_jobs)')}
         if 'backup_folder' not in export_columns:
             self.db.execute("ALTER TABLE database_export_jobs ADD COLUMN backup_folder TEXT NOT NULL DEFAULT ''")
+        archive_columns = {row['name'] for row in self.db.execute('PRAGMA table_info(archive_jobs)')}
+        if 'paths_json' not in archive_columns:
+            self.db.execute('ALTER TABLE archive_jobs ADD COLUMN paths_json TEXT')
         os.chmod(path, 0o600)
 
     def account(self, username, role=None):
@@ -3088,6 +3092,7 @@ class Service:
                 raise Refused('Invalid archive worker action.')
         username, account, home_fd = self._file_context(actor, request)
         worker_request = {'home_fd': home_fd, 'action': action, 'path': request.get('path'),
+                          'paths': request.get('paths'),
                           'content': request.get('content'), 'confirm': request.get('confirm'),
                           'destination': request.get('destination'), 'mode': request.get('mode'),
                           'page': request.get('page', 0), 'query': request.get('query')}
@@ -3221,7 +3226,18 @@ class Service:
         if action not in ARCHIVE_ACTIONS:
             raise Refused('Unknown archive operation.')
         customer = identifier(request.get('customer'), USER, 'customer')
-        path = file_path(request.get('path'))
+        paths = request.get('paths')
+        if paths is not None:
+            if action != 'fs-archive-create' or not isinstance(paths, list) or not 1 <= len(paths) <= 100:
+                raise Refused('Select between 1 and 100 files or folders.')
+            paths = [file_path(value) for value in paths]
+            if len(set(paths)) != len(paths) or len({value.rpartition('/')[0] for value in paths}) != 1:
+                raise Refused('Choose distinct items from one folder.')
+            if len(json.dumps(paths).encode('utf-8')) > 48000:
+                raise Refused('Selected file paths are too long.')
+            path = paths[0]
+        else:
+            path = file_path(request.get('path'))
         destination = file_path(request.get('destination'))
         _, _, home_fd = self._file_context(actor, request)
         os.close(home_fd)
@@ -3239,9 +3255,11 @@ class Service:
             active = self.db.execute("SELECT COUNT(*) FROM archive_jobs WHERE status IN ('queued','running')").fetchone()[0]
             if active >= 4:
                 raise Refused('Archive workers are busy. Try again shortly.')
-            self.db.execute('INSERT INTO archive_jobs VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
+            self.db.execute('INSERT INTO archive_jobs '
+                            '(id,reseller,customer,identity,action,path,destination,status,message,pid,created_at,updated_at,paths_json) '
+                            'VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)',
                             (job_id, actor, customer, identity, action, path, destination,
-                             'queued', '', None, now, now))
+                             'queued', '', None, now, now, json.dumps(paths) if paths is not None else None))
             self.db.execute('COMMIT')
         except Exception:
             self.db.execute('ROLLBACK')
@@ -3312,11 +3330,12 @@ class Service:
             if identity != row['identity']:
                 raise Refused('Customer access changed.')
             self.files(row['reseller'], dict(action=row['action'], customer=row['customer'],
-                                             path=row['path'], destination=row['destination']),
+                                             path=row['path'], destination=row['destination'],
+                                             paths=json.loads(row['paths_json']) if row['paths_json'] is not None else None),
                        archive_job_id=job_id)
         except Refused as exc:
             status, message = 'failed', str(exc)
-        except (OSError, subprocess.TimeoutExpired, sqlite3.Error):
+        except (OSError, ValueError, TypeError, subprocess.TimeoutExpired, sqlite3.Error):
             status, message = 'failed', 'Archive operation failed.'
         if status == 'failed':
             try:

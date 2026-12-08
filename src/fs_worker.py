@@ -291,15 +291,23 @@ def archive_cleanup(home_fd, destination, archive_action, job_id):
     return dict(cleaned=True)
 
 
-def archive_create(home_fd, path, destination, job_id=None):
-    source_parts = components(path)
+def archive_create(home_fd, path, destination, job_id=None, paths=None):
+    if paths is None:
+        paths = [path]
+    if not isinstance(paths, list) or not 1 <= len(paths) <= 100:
+        raise Refused('Select between 1 and 100 files or folders.')
+    source_parts = [components(source) for source in paths]
+    if len(set(paths)) != len(paths) or any(parts[:-1] != source_parts[0][:-1] for parts in source_parts):
+        raise Refused('Choose distinct items from one folder.')
     destination_parts = components(destination)
-    if destination_parts[:len(source_parts)] == source_parts:
-        raise Refused('Archive destination cannot be inside the source folder.')
-    with directory(home_fd, source_parts[:-1]) as source_dir:
-        info = os.stat(source_parts[-1], dir_fd=source_dir, follow_symlinks=False)
-        if not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode)):
-            raise Refused('Only regular files and folders can be archived.')
+    for parts in source_parts:
+        if destination_parts[:len(parts)] == parts:
+            raise Refused('Archive destination cannot be inside a selected item.')
+    with directory(home_fd, source_parts[0][:-1]) as source_dir:
+        for parts in source_parts:
+            info = os.stat(parts[-1], dir_fd=source_dir, follow_symlinks=False)
+            if not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode)):
+                raise Refused('Only regular files and folders can be archived.')
         with directory(home_fd, destination_parts[:-1]) as target_dir:
             try:
                 os.stat(destination_parts[-1], dir_fd=target_dir, follow_symlinks=False)
@@ -359,7 +367,8 @@ def archive_create(home_fd, path, destination, job_id=None):
                 with os.fdopen(os.dup(output), 'wb') as stream:
                     with zipfile.ZipFile(stream, 'w', compression=zipfile.ZIP_DEFLATED,
                                          compresslevel=6, allowZip64=True) as archive:
-                        add_item(source_dir, source_parts[-1], source_parts[-1], archive)
+                        for parts in source_parts:
+                            add_item(source_dir, parts[-1], parts[-1], archive)
                 if os.fstat(output).st_size > MAX_ARCHIVE_OUTPUT_BYTES:
                     raise Refused('ZIP output exceeds the size limit.')
                 os.fsync(output)
@@ -595,7 +604,8 @@ def operate(request):
                     os.unlink(name, dir_fd=fd)
         return dict(path=path)
     if action == 'fs-archive-create':
-        return archive_create(home_fd, path, request.get('destination'), request.get('job_id'))
+        return archive_create(home_fd, path, request.get('destination'), request.get('job_id'),
+                              request.get('paths'))
     if action == 'fs-archive-extract':
         return archive_extract(home_fd, path, request.get('destination'), request.get('job_id'))
     if action == 'fs-archive-cleanup':

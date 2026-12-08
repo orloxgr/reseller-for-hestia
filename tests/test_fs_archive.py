@@ -39,6 +39,29 @@ class ArchiveTests(unittest.TestCase):
             self.request('fs-archive-extract', 'source.zip', 'unpacked')
         self.assertEqual((self.home / 'unpacked/source/nested/hello.txt').read_text(), 'hello')
 
+    def test_selected_files_and_folders_share_one_zip(self):
+        (self.home / 'notes.txt').write_text('notes')
+        folder = self.home / 'media'
+        folder.mkdir()
+        (folder / 'image.txt').write_text('image')
+        request = dict(home_fd=self.fd, action='fs-archive-create', path='notes.txt',
+                       paths=['notes.txt', 'media'], destination='selected.zip')
+        self.worker.operate(request)
+        with zipfile.ZipFile(self.home / 'selected.zip') as archive:
+            self.assertEqual(set(archive.namelist()), {'notes.txt', 'media/', 'media/image.txt'})
+            self.assertEqual(archive.read('notes.txt'), b'notes')
+        self.request('fs-archive-extract', 'selected.zip', 'unpacked')
+        self.assertEqual((self.home / 'unpacked/media/image.txt').read_text(), 'image')
+        for paths, destination in ((['notes.txt', 'notes.txt'], 'duplicate.zip'),
+                                   (['notes.txt', 'media'], 'media/inside.zip'),
+                                   (['notes.txt', 'media/image.txt'], 'mixed.zip'),
+                                   (['notes.txt', 'selected.zip'], 'selected.zip')):
+            with self.subTest(paths=paths), self.assertRaises(self.worker.Refused):
+                self.worker.operate(dict(request, paths=paths, destination=destination))
+            if destination != 'selected.zip':
+                self.assertFalse((self.home / destination).exists())
+        self.assertEqual((self.home / 'selected.zip').is_file(), True)
+
     def test_symlink_and_traversal_are_refused(self):
         outside = Path(self.temporary.name) / 'outside'
         outside.mkdir()
