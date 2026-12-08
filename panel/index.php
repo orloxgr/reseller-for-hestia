@@ -94,6 +94,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' && ($_GET['format'] ?? '') === 'status'
         exit;
     }
     header('Content-Type: application/json; charset=utf-8');
+    header('X-Content-Type-Options: nosniff');
     echo json_encode(['ok' => true, 'role' => $status['role']], JSON_THROW_ON_ERROR);
     exit;
 }
@@ -110,6 +111,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' && ($_GET['format'] ?? '') === 'databas
         : ['ok' => false, 'error' => 'Invalid customer.'];
     if (empty($result['ok'])) http_response_code(403);
     header('Content-Type: application/json; charset=utf-8');
+    header('X-Content-Type-Options: nosniff');
     echo json_encode($result, JSON_THROW_ON_ERROR);
     exit;
 }
