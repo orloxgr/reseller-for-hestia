@@ -367,9 +367,11 @@ class Service:
     def services(self):
         path = self.hestia / 'conf/hestia.conf'
         fields = dict(CONF_LINE.findall(path.read_text(encoding='utf-8'))) if path.is_file() else {}
-        return {name: fields.get(key) not in (None, '', 'no') for name, key in (
+        available = {name: fields.get(key) not in (None, '', 'no') for name, key in (
             ('web', 'WEB_SYSTEM'), ('proxy', 'PROXY_SYSTEM'), ('dns', 'DNS_SYSTEM'), ('mail', 'MAIL_SYSTEM'),
             ('db', 'DB_SYSTEM'), ('cron', 'CRON_SYSTEM'), ('backup', 'BACKUP_SYSTEM'))}
+        available['files'] = fields.get('FILE_MANAGER') == 'true'
+        return available
 
     @staticmethod
     def _domain_capacity(fields, kind):
@@ -413,6 +415,8 @@ class Service:
     def file_manager_access(self, actor, request, create_route=False):
         username = identifier(request.get('customer'), USER, 'customer')
         fields = self.customer(username, actor)
+        if not self.services()['files']:
+            raise Refused('Hestia File Manager is disabled.')
         if fields.get('SUSPENDED') == 'yes':
             raise Refused('Customer account is suspended.')
         ownership = self.db.execute('SELECT identity FROM customers WHERE username=? AND reseller=?',

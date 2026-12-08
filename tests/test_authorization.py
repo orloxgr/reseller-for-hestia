@@ -67,6 +67,8 @@ class AuthorizationTests(unittest.TestCase):
 
     @unittest.skipUnless(os.name == 'posix', 'Native panel route symlinks require Linux')
     def test_native_file_manager_route_requires_customer_ownership(self):
+        (self.service.hestia / 'conf').mkdir()
+        (self.service.hestia / 'conf/hestia.conf').write_text("FILE_MANAGER='true'\n")
         panel = Path(self.temporary.name) / 'panel-route'
         panel.mkdir()
         (panel / '.addon-owner').write_text('reseller-for-hestia\nmanifest-v1\n')
@@ -97,6 +99,10 @@ class AuthorizationTests(unittest.TestCase):
                                           customer='clientone')['customer'], 'clientone')
             with self.assertRaises(reseller.Refused):
                 self.request('resellertwo', 'file-manager-access', customer='clientone')
+            (self.service.hestia / 'conf/hestia.conf').write_text("FILE_MANAGER='false'\n")
+            with self.assertRaisesRegex(reseller.Refused, 'disabled'):
+                self.request('resellerone', 'file-manager-access', customer='clientone')
+            (self.service.hestia / 'conf/hestia.conf').write_text("FILE_MANAGER='true'\n")
             cache = Path(opened['tmp_path'])
             (cache / 'temporary-upload').write_text('test')
             self.service._retire_file_manager_context('resellerone', 'clientone', 'client-1',

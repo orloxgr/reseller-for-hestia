@@ -9,6 +9,10 @@ if (!isset($filegatorCustomer, $actor, $bridge, $root) ||
     http_response_code(403);
     exit('File Manager access unavailable.');
 }
+if (($_SESSION['FILE_MANAGER'] ?? null) !== 'true') {
+    http_response_code(404);
+    exit('File Manager unavailable.');
+}
 
 // Every FileGator API request repeats the native-account ownership check.
 $access = $bridge(['actor' => $actor, 'action' => 'file-manager-access',
