@@ -149,6 +149,33 @@ def check_installation():
     print('Reseller for Hestia installation verified.')
 
 
+def check_source():
+    """Refuse source links that copytree/copy2 would otherwise follow."""
+    tools = SOURCE / 'tools'
+    if tools.is_symlink() or not tools.is_dir():
+        raise RuntimeError(f'Missing or linked addon source directory: {tools}')
+    for name in ('addon.json', 'LICENSE', 'README.md', 'tools/manage.py'):
+        path = SOURCE / name
+        if path.is_symlink() or not path.is_file():
+            raise RuntimeError(f'Missing or linked addon source file: {path}')
+    for name in ('src', 'panel'):
+        tree = SOURCE / name
+        if tree.is_symlink() or not tree.is_dir():
+            raise RuntimeError(f'Missing or linked addon source directory: {tree}')
+        for root, dirs, files in os.walk(tree, followlinks=False):
+            dirs[:] = [item for item in dirs if item != '__pycache__']
+            for item in dirs:
+                path = Path(root) / item
+                if path.is_symlink() or not path.is_dir():
+                    raise RuntimeError(f'Linked or invalid addon source: {path}')
+            for item in files:
+                if item.endswith('.pyc'):
+                    continue
+                path = Path(root) / item
+                if path.is_symlink() or not path.is_file():
+                    raise RuntimeError(f'Linked or invalid addon source: {path}')
+
+
 def write(path, content, mode):
     temporary = path.with_name('.' + path.name + '.' + secrets.token_hex(5))
     try:
@@ -374,6 +401,7 @@ def _install_locked():
         raise RuntimeError('Unexpected Hestia directory symlink.')
     if pwd.getpwnam('hestiaweb').pw_name != 'hestiaweb':
         raise RuntimeError('Hestia web service account not found.')
+    check_source()
     check_targets()
     if MENU.parent.is_symlink() or not MENU.parent.is_dir():
         raise RuntimeError('Hestia custom script directory is unavailable.')

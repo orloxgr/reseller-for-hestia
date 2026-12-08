@@ -420,5 +420,34 @@ class UninstallTests(unittest.TestCase):
         self.assertFalse(self.paths['STATE'].exists())
 
 
+class SourceSafetyTests(unittest.TestCase):
+    @unittest.skipUnless(os.name == 'posix', 'Linux source symlinks required')
+    def test_install_source_refuses_links_outside_addon(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary) / 'source'
+            for name in ('src', 'panel', 'tools'):
+                (source / name).mkdir(parents=True)
+            for name in ('addon.json', 'LICENSE', 'README.md', 'tools/manage.py',
+                         'src/reseller.py', 'panel/index.php'):
+                (source / name).write_text('fixture\n')
+            cache = source / 'src/__pycache__'
+            cache.mkdir()
+            (cache / 'reseller.pyc').write_bytes(b'local bytecode')
+            outside = Path(temporary) / 'private-data'
+            outside.write_text('must not be copied\n')
+            with patch.object(manage, 'SOURCE', source):
+                manage.check_source()
+                linked = source / 'src/private.txt'
+                linked.symlink_to(outside)
+                with self.assertRaisesRegex(RuntimeError, 'Linked or invalid addon source'):
+                    manage.check_source()
+                linked.unlink()
+                (source / 'panel/index.php').unlink()
+                (source / 'panel').rmdir()
+                (source / 'panel').symlink_to(source / 'src', target_is_directory=True)
+                with self.assertRaisesRegex(RuntimeError, 'Missing or linked addon source directory'):
+                    manage.check_source()
+
+
 if __name__ == '__main__':
     unittest.main()
