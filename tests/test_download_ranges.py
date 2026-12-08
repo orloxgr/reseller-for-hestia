@@ -1,13 +1,15 @@
 """Single byte ranges must never escape a download's opened file size."""
 
 import importlib.util
+import os
 from pathlib import Path
 import sys
 import types
 import unittest
 
 
-sys.modules.setdefault('pwd', types.SimpleNamespace(getpwnam=lambda username: None))
+if os.name != 'posix':
+    sys.modules.setdefault('pwd', types.SimpleNamespace(getpwnam=lambda username: None))
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location('reseller_range_test', ROOT / 'src/reseller.py')
 reseller = importlib.util.module_from_spec(spec)

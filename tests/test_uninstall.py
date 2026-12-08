@@ -16,7 +16,8 @@ import unittest
 from unittest.mock import patch
 
 
-sys.modules.setdefault('pwd', types.SimpleNamespace(getpwnam=lambda username: None))
+if os.name != 'posix':
+    sys.modules.setdefault('pwd', types.SimpleNamespace(getpwnam=lambda username: None))
 MODULE = Path(__file__).resolve().parents[1] / 'tools/manage.py'
 spec = importlib.util.spec_from_file_location('manage', MODULE)
 manage = importlib.util.module_from_spec(spec)
