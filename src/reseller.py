@@ -368,6 +368,16 @@ class Service:
             ('web', 'WEB_SYSTEM'), ('proxy', 'PROXY_SYSTEM'), ('dns', 'DNS_SYSTEM'), ('mail', 'MAIL_SYSTEM'),
             ('db', 'DB_SYSTEM'), ('cron', 'CRON_SYSTEM'), ('backup', 'BACKUP_SYSTEM'))}
 
+    @staticmethod
+    def _domain_capacity(fields, kind):
+        limit = fields.get(kind + '_DOMAINS')
+        used = fields.get('U_' + kind + '_DOMAINS')
+        if limit == 'unlimited':
+            return True
+        if isinstance(limit, str) and limit.isdecimal() and isinstance(used, str) and used.isdecimal():
+            return int(used) < int(limit)
+        raise Refused('Customer domain package limit is unavailable.')
+
     def reseller(self, username):
         username = identifier(username, USER, 'reseller')
         record = self.db.execute('SELECT * FROM resellers WHERE username=?', (username,)).fetchone()
@@ -2205,7 +2215,7 @@ class Service:
 
     def resources(self, actor, request):
         username = identifier(request.get('customer'), USER, 'customer')
-        self.customer(username, actor)
+        customer_fields = self.customer(username, actor)
         action = request.get('action')
         kind = request.get('kind')
         if action == 'resource-list':
@@ -2353,6 +2363,15 @@ class Service:
                 item = self._mail_domain(username, domain)
                 return dict(customer=username, kind=kind, domain=domain,
                             records=self._mail_dns_records(username, domain, item))
+            if kind == 'web':
+                available = self._web_ips(username)
+                services = self.services()
+                return dict(customer=username, kind=kind,
+                            items=self._public_resource(kind, self._resource(username, kind)),
+                            available_ips=[dict(ip=ip, public=public)
+                                           for ip, public in sorted(available.items())],
+                            dns_available=services['dns'] and self._domain_capacity(customer_fields, 'DNS'),
+                            mail_available=services['mail'] and self._domain_capacity(customer_fields, 'MAIL'))
             if kind == 'db':
                 return dict(customer=username, kind=kind,
                             items=self._public_resource(kind, self._resource(username, kind)),
@@ -2397,7 +2416,47 @@ class Service:
             domain = self._domain(request.get('domain'))
         if kind == 'web':
             if operation == 'add':
-                self.runner('v-add-web-domain', username, domain)
+                ip = request.get('ip', '')
+                if not isinstance(ip, str):
+                    raise Refused('Invalid WEB IP address.')
+                available = self._web_ips(username)
+                if ip and ip not in available:
+                    raise Refused('WEB IP is not assigned to this customer.')
+                for flag in ('create_dns', 'create_mail'):
+                    if request.get(flag, '') not in ('', 'yes'):
+                        raise Refused('Invalid WEB domain option.')
+                create_dns = request.get('create_dns') == 'yes'
+                create_mail = request.get('create_mail') == 'yes'
+                services = self.services()
+                if create_dns and not services['dns']:
+                    raise Refused('DNS service is unavailable.')
+                if create_mail and not services['mail']:
+                    raise Refused('MAIL service is unavailable.')
+                if create_dns and not self._domain_capacity(customer_fields, 'DNS'):
+                    raise Refused('Customer DNS domain limit is reached; clear the DNS option.')
+                if create_mail and not self._domain_capacity(customer_fields, 'MAIL'):
+                    raise Refused('Customer MAIL domain limit is reached; clear the MAIL option.')
+                if create_dns and domain in self._resource(username, 'dns'):
+                    raise Refused('DNS zone already exists; clear the DNS option.')
+                if create_mail and domain in self._resource(username, 'mail'):
+                    raise Refused('MAIL domain already exists; clear the MAIL option.')
+                if ip:
+                    self.runner('v-add-web-domain', username, domain, ip)
+                else:
+                    self.runner('v-add-web-domain', username, domain)
+                if create_dns:
+                    try:
+                        actual_ip = self._web_domain(username, domain).get('IP')
+                        if actual_ip not in available:
+                            raise Refused('New WEB domain IP is unavailable for DNS.')
+                        self.runner('v-add-dns-domain', username, domain, available[actual_ip])
+                    except (Refused, OSError, subprocess.TimeoutExpired) as exc:
+                        raise Refused('WEB domain created, but DNS creation did not finish. Check WEB and DNS before retrying.') from exc
+                if create_mail:
+                    try:
+                        self.runner('v-add-mail-domain', username, domain)
+                    except (Refused, OSError, subprocess.TimeoutExpired) as exc:
+                        raise Refused('WEB domain created, but MAIL creation did not finish. Check WEB, DNS and MAIL before retrying.') from exc
             elif operation == 'ip-change':
                 item = self._web_domain(username, domain)
                 self._change_web_ip(actor, username, domain, item, request.get('ip'))

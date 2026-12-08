@@ -36,8 +36,12 @@ class AuthorizationTests(unittest.TestCase):
             'admin': ('admin-1', {'ROLE': 'admin'}),
             'resellerone': ('reseller-1', {'ROLE': 'user', 'SUSPENDED': 'no'}),
             'resellertwo': ('reseller-2', {'ROLE': 'user', 'SUSPENDED': 'no'}),
-            'clientone': ('client-1', {'ROLE': 'user', 'PACKAGE': 'basic', 'SUSPENDED': 'no'}),
-            'clienttwo': ('client-2', {'ROLE': 'user', 'PACKAGE': 'basic', 'SUSPENDED': 'no'}),
+            'clientone': ('client-1', {'ROLE': 'user', 'PACKAGE': 'basic', 'SUSPENDED': 'no',
+                                      'DNS_DOMAINS': 'unlimited', 'U_DNS_DOMAINS': '0',
+                                      'MAIL_DOMAINS': 'unlimited', 'U_MAIL_DOMAINS': '0'}),
+            'clienttwo': ('client-2', {'ROLE': 'user', 'PACKAGE': 'basic', 'SUSPENDED': 'no',
+                                      'DNS_DOMAINS': 'unlimited', 'U_DNS_DOMAINS': '0',
+                                      'MAIL_DOMAINS': 'unlimited', 'U_MAIL_DOMAINS': '0'}),
         }
         self.commands = []
         self.service = reseller.Service(hestia=hestia, state=root / 'state',
@@ -950,6 +954,8 @@ class AuthorizationTests(unittest.TestCase):
             self.commands.append(args)
             if args[0] == 'v-list-web-domains':
                 return json.dumps({'site.example': {'SUSPENDED': 'no', 'PRIVATE': 'must not leave backend'}})
+            if args[0] == 'v-list-user-ips':
+                return json.dumps({'192.0.2.10': {'STATUS': 'shared', 'NAT': '198.51.100.10'}})
             return ''
         self.service.runner = runner
         for action in ('resource-list', 'resource-change'):
@@ -966,6 +972,87 @@ class AuthorizationTests(unittest.TestCase):
         self.assertEqual(self.commands[-1], ('v-suspend-web-domain', 'clientone', 'site.example'))
         public = self.request('resellerone', 'resource-list', customer='clientone', kind='web')['items']
         self.assertNotIn('PRIVATE', public['site.example'])
+
+    def test_web_create_can_add_owned_dns_and_mail_with_public_nat_ip(self):
+        config = self.service.hestia / 'conf/hestia.conf'
+        config.parent.mkdir(parents=True)
+        config.write_text("WEB_SYSTEM='nginx'\nDNS_SYSTEM='bind9'\nMAIL_SYSTEM='exim4'\n")
+        web, dns, mail = {}, {}, {}
+
+        def runner(*args):
+            self.commands.append(args)
+            command = args[0]
+            if command == 'v-list-user-ips':
+                return json.dumps({'192.0.2.10': {'STATUS': 'shared', 'NAT': '198.51.100.10'}})
+            if command == 'v-list-web-domains':
+                return json.dumps(web)
+            if command == 'v-list-web-domain':
+                return json.dumps({args[2]: web[args[2]]})
+            if command == 'v-list-dns-domains':
+                return json.dumps(dns)
+            if command == 'v-list-mail-domains':
+                return json.dumps(mail)
+            if command == 'v-add-web-domain':
+                web[args[2]] = {'IP': args[3] if len(args) > 3 else '192.0.2.10'}
+            elif command == 'v-add-dns-domain':
+                dns[args[2]] = {'IP': args[3]}
+            elif command == 'v-add-mail-domain':
+                mail[args[2]] = {}
+            return ''
+
+        self.service.runner = runner
+        base = dict(customer='clientone', kind='web', operation='add', domain='site.example',
+                    ip='192.0.2.10', create_dns='yes', create_mail='yes')
+        with self.assertRaises(reseller.Refused):
+            self.request('resellertwo', 'resource-change', **base)
+        self.assertEqual(self.commands, [])
+        with self.assertRaisesRegex(reseller.Refused, 'not assigned'):
+            self.request('resellerone', 'resource-change', **(base | {'ip': '192.0.2.99'}))
+        self.assertNotIn('site.example', web)
+        self.accounts['clientone'][1]['DNS_DOMAINS'] = '0'
+        limited = self.request('resellerone', 'resource-list', customer='clientone', kind='web')
+        self.assertFalse(limited['dns_available'])
+        with self.assertRaisesRegex(reseller.Refused, 'DNS domain limit'):
+            self.request('resellerone', 'resource-change', **base)
+        self.assertNotIn('site.example', web)
+        self.accounts['clientone'][1]['DNS_DOMAINS'] = 'unlimited'
+        self.request('resellerone', 'resource-change', **base)
+        self.assertIn(('v-add-web-domain', 'clientone', 'site.example', '192.0.2.10'), self.commands)
+        self.assertIn(('v-add-dns-domain', 'clientone', 'site.example', '198.51.100.10'), self.commands)
+        self.assertIn(('v-add-mail-domain', 'clientone', 'site.example'), self.commands)
+        listing = self.request('resellerone', 'resource-list', customer='clientone', kind='web')
+        self.assertEqual(listing['available_ips'],
+                         [dict(ip='192.0.2.10', public='198.51.100.10')])
+        self.assertTrue(listing['dns_available'] and listing['mail_available'])
+
+    def test_web_create_reports_partial_dns_failure_without_adding_mail(self):
+        config = self.service.hestia / 'conf/hestia.conf'
+        config.parent.mkdir(parents=True)
+        config.write_text("WEB_SYSTEM='nginx'\nDNS_SYSTEM='bind9'\nMAIL_SYSTEM='exim4'\n")
+        web = {}
+
+        def runner(*args):
+            self.commands.append(args)
+            if args[0] == 'v-list-user-ips':
+                return json.dumps({'192.0.2.10': {'STATUS': 'shared'}})
+            if args[0] == 'v-list-dns-domains' or args[0] == 'v-list-mail-domains':
+                return '{}'
+            if args[0] == 'v-add-web-domain':
+                web[args[2]] = {'IP': '192.0.2.10'}
+            if args[0] == 'v-list-web-domains':
+                return json.dumps(web)
+            if args[0] == 'v-list-web-domain':
+                return json.dumps({args[2]: web[args[2]]})
+            if args[0] == 'v-add-dns-domain':
+                raise reseller.Refused('simulated DNS failure')
+            return ''
+
+        self.service.runner = runner
+        with self.assertRaisesRegex(reseller.Refused, 'WEB domain created, but DNS'):
+            self.request('resellerone', 'resource-change', customer='clientone', kind='web',
+                         operation='add', domain='site.example', create_dns='yes', create_mail='yes')
+        self.assertIn('site.example', web)
+        self.assertFalse(any(args[0] == 'v-add-mail-domain' for args in self.commands))
 
     def test_dns_record_ttl_uses_owned_native_record(self):
         def runner(*args):
