@@ -50,7 +50,7 @@ ARCHIVE_ID = re.compile(r'^[a-f0-9]{32}$')
 RESTIC_ID = re.compile(r'^[a-f0-9]{64}$')
 RESOURCE_FIELDS = {
     'web': ('IP', 'BACKEND', 'SSL', 'SUSPENDED', 'ALIAS', 'REDIRECT', 'REDIRECT_CODE',
-            'STATS', 'FTP_USER', 'LETSENCRYPT'),
+            'STATS', 'FTP_USER', 'LETSENCRYPT', 'U_DISK', 'U_BANDWIDTH'),
     'web-domain': ('IP', 'DOCUMENT_ROOT', 'TPL', 'BACKEND', 'ALIAS', 'STATS', 'STATS_USER', 'SSL',
                    'SSL_FORCE', 'SSL_HSTS', 'LETSENCRYPT', 'FTP_USER', 'FTP_PATH',
                    'REDIRECT', 'REDIRECT_CODE', 'PROXY', 'PROXY_EXT', 'FASTCGI_CACHE',
@@ -60,13 +60,13 @@ RESOURCE_FIELDS = {
     'dns': ('IP', 'RECORDS', 'SUSPENDED'),
     'dns-domain': ('IP', 'TPL', 'TTL', 'EXP', 'SOA', 'SERIAL', 'DNSSEC', 'RECORDS', 'SUSPENDED'),
     'dns-records': ('RECORD', 'TYPE', 'VALUE', 'PRIORITY', 'TTL', 'SUSPENDED'),
-    'mail': ('ACCOUNTS', 'SUSPENDED'),
+    'mail': ('ACCOUNTS', 'SUSPENDED', 'U_DISK'),
     'mail-domain': ('ANTIVIRUS', 'ANTISPAM', 'DKIM', 'DKIM_SELECTOR', 'CATCHALL',
                     'ACCOUNTS', 'RATE_LIMIT', 'REJECT', 'U_DISK', 'SSL', 'LETSENCRYPT',
                     'WEBMAIL', 'WEBMAIL_ALIAS', 'U_SMTP_RELAY', 'U_SMTP_RELAY_HOST',
                     'U_SMTP_RELAY_PORT', 'U_SMTP_RELAY_USERNAME', 'SUSPENDED'),
-    'mail-accounts': ('QUOTA', 'SUSPENDED', 'ALIAS', 'FWD', 'FWD_ONLY', 'AUTOREPLY'),
-    'db': ('TYPE', 'DBUSER', 'SUSPENDED'),
+    'mail-accounts': ('QUOTA', 'SUSPENDED', 'ALIAS', 'FWD', 'FWD_ONLY', 'AUTOREPLY', 'U_DISK'),
+    'db': ('TYPE', 'HOST', 'CHARSET', 'DBUSER', 'SUSPENDED', 'U_DISK'),
     'backup': ('TYPE', 'SIZE', 'DATE', 'WEB', 'DNS', 'MAIL', 'DB', 'CRON'),
 }
 CUSTOMER_FEEDS = {
