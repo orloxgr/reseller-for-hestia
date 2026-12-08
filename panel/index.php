@@ -1,0 +1,565 @@
+<?php
+declare(strict_types=1);
+
+// Additional addon route. Hestia files are included for authentication only.
+$root = '/usr/local/hestia';
+chdir($root . '/web');
+$TAB = 'USER';
+$panel = new class implements ArrayAccess {
+    public function offsetExists(mixed $offset): bool { return true; }
+    public function offsetGet(mixed $offset): mixed {
+        $name = trim((string) $offset, "'");
+        if (!preg_match('/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/D', $name)) {
+            return ['SUSPENDED' => 'yes'];
+        }
+        return get_user_data($name)[$name] ?? ['SUSPENDED' => 'yes'];
+    }
+    public function offsetSet(mixed $offset, mixed $value): void { throw new LogicException('Read only'); }
+    public function offsetUnset(mixed $offset): void { throw new LogicException('Read only'); }
+};
+require $root . '/web/inc/main.php';
+header('Cache-Control: no-store, private');
+header('X-Robots-Tag: noindex, nofollow');
+header('Referrer-Policy: no-referrer');
+
+$actor = $_SESSION['user'] ?? '';
+if (!is_string($actor) || !preg_match('/^[A-Za-z](?:[A-Za-z0-9_-]{0,28}[A-Za-z0-9])?$/D', $actor) || !empty($_SESSION['look'])) {
+    http_response_code(403);
+    exit('Reseller access unavailable in this session.');
+}
+$readOnly = !empty($read_only);
+$escape = static fn(mixed $value): string => htmlspecialchars((string) $value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+
+if ($_SERVER['REQUEST_METHOD'] === 'GET' &&
+    in_array($_GET['asset'] ?? '', ['upload.js', 'archive-jobs.js', 'database-exports.js', 'terminal.js'], true)) {
+    header('Content-Type: text/javascript; charset=utf-8');
+    readfile(__DIR__ . '/' . $_GET['asset']);
+    exit;
+}
+
+$bridge = static function (array $request) use ($root): array {
+    $pipes = [];
+    $process = proc_open(
+        ['/usr/bin/sudo', '-n', $root . '/bin/v-reseller-hestia'],
+        [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
+        $pipes,
+        null,
+        ['PATH' => '/usr/bin:/bin'],
+    );
+    if (!is_resource($process)) return ['ok' => false, 'error' => 'Addon backend is unavailable.'];
+    $input = json_encode($request, JSON_THROW_ON_ERROR);
+    for ($offset = 0, $length = strlen($input); $offset < $length;) {
+        $written = fwrite($pipes[0], substr($input, $offset));
+        if ($written === false || $written === 0) break;
+        $offset += $written;
+    }
+    fclose($pipes[0]);
+    $output = '';
+    $error = '';
+    $open = [1 => $pipes[1], 2 => $pipes[2]];
+    foreach ($open as $pipe) stream_set_blocking($pipe, false);
+    while ($open) {
+        $ready = array_values($open);
+        $write = null;
+        $except = null;
+        if (stream_select($ready, $write, $except, 10) === false) break;
+        foreach ($open as $index => $pipe) {
+            if (!in_array($pipe, $ready, true)) continue;
+            $chunk = fread($pipe, 8192);
+            if ($chunk !== false) {
+                if ($index === 1) $output .= $chunk;
+                else $error .= $chunk;
+            }
+            if (feof($pipe)) {
+                fclose($pipe);
+                unset($open[$index]);
+            }
+        }
+        if (strlen($output) > 1024 * 1024 || strlen($error) > 16384) break;
+    }
+    foreach ($open as $pipe) fclose($pipe);
+    proc_close($process);
+    $data = json_decode($output, true);
+    if (is_array($data) && isset($data['ok']) && is_bool($data['ok'])) return $data;
+    return ['ok' => false, 'error' => 'Operation failed. Check Hestia action log.'];
+};
+
+if ($_SERVER['REQUEST_METHOD'] === 'GET' && ($_GET['format'] ?? '') === 'status') {
+    $status = $bridge(['actor' => $actor, 'action' => 'status']);
+    if (empty($status['ok'])) {
+        http_response_code(403);
+        exit;
+    }
+    header('Content-Type: application/json; charset=utf-8');
+    echo json_encode(['ok' => true, 'role' => $status['role']], JSON_THROW_ON_ERROR);
+    exit;
+}
+
+if ($_SERVER['REQUEST_METHOD'] === 'GET' && ($_GET['format'] ?? '') === 'archive-jobs') {
+    $customer = $_GET['customer'] ?? null;
+    $result = is_string($customer)
+        ? $bridge(['actor' => $actor, 'action' => 'fs-archive-jobs', 'customer' => $customer])
+        : ['ok' => false, 'error' => 'Invalid customer.'];
+    if (empty($result['ok'])) http_response_code(403);
+    header('Content-Type: application/json; charset=utf-8');
+    echo json_encode($result, JSON_THROW_ON_ERROR);
+    exit;
+}
+
+if ($_SERVER['REQUEST_METHOD'] === 'GET' && ($_GET['format'] ?? '') === 'database-exports') {
+    $customer = $_GET['customer'] ?? null;
+    $result = is_string($customer)
+        ? $bridge(['actor' => $actor, 'action' => 'database-exports', 'customer' => $customer])
+        : ['ok' => false, 'error' => 'Invalid customer.'];
+    if (empty($result['ok'])) http_response_code(403);
+    header('Content-Type: application/json; charset=utf-8');
+    echo json_encode($result, JSON_THROW_ON_ERROR);
+    exit;
+}
+
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['format'] ?? '') === 'terminal') {
+    header('Content-Type: application/json; charset=utf-8');
+    header('X-Content-Type-Options: nosniff');
+    if ($readOnly || !is_string($_POST['token'] ?? null) ||
+        !hash_equals((string) ($_SESSION['token'] ?? ''), $_POST['token'])) {
+        http_response_code(403);
+        exit(json_encode(['ok' => false, 'error' => 'Request token invalid or account is read only.']));
+    }
+    $action = $_POST['action'] ?? null;
+    $customer = $_POST['customer'] ?? null;
+    if (!is_string($action) || !in_array($action, ['terminal-status', 'terminal-open',
+        'terminal-read', 'terminal-write', 'terminal-resize', 'terminal-close'], true) ||
+        !is_string($customer)) {
+        http_response_code(400);
+        exit(json_encode(['ok' => false, 'error' => 'Invalid terminal request.']));
+    }
+    $request = ['actor' => $actor, 'action' => $action, 'customer' => $customer];
+    if (isset($_POST['terminal_id']) && is_string($_POST['terminal_id']))
+        $request['terminal_id'] = $_POST['terminal_id'];
+    if (isset($_POST['data']) && is_string($_POST['data']))
+        $request['data'] = $_POST['data'];
+    foreach (['cursor', 'rows', 'cols'] as $field) {
+        if (isset($_POST[$field]) && is_string($_POST[$field]) &&
+            strlen($_POST[$field]) <= 12 && ctype_digit($_POST[$field]))
+            $request[$field] = (int) $_POST[$field];
+    }
+    session_write_close();
+    $result = $bridge($request);
+    echo json_encode($result, JSON_THROW_ON_ERROR);
+    exit;
+}
+
+if ($_SERVER['REQUEST_METHOD'] === 'GET' &&
+    (isset($_GET['download']) || isset($_GET['preview']) || isset($_GET['backup_download']) || isset($_GET['database_download']))) {
+    $customer = $_GET['customer'] ?? null;
+    $selected = array_intersect_key($_GET, array_flip(['download', 'preview', 'backup_download', 'database_download']));
+    $mode = array_key_first($selected);
+    $path = $mode !== null ? $selected[$mode] : null;
+    if (!is_string($customer) || !is_string($path) || count($selected) !== 1) {
+        http_response_code(400);
+        exit('Invalid download request.');
+    }
+    $range = $_SERVER['HTTP_RANGE'] ?? null;
+    if ($range !== null && (!is_string($range) || strlen($range) > 80)) {
+        http_response_code(416);
+        exit('Invalid download range.');
+    }
+    if ($mode === 'database_download' && ($readOnly || !is_string($_GET['token'] ?? null) ||
+        !hash_equals((string) ($_SESSION['token'] ?? ''), $_GET['token']))) {
+        http_response_code(403);
+        exit('Request token invalid or account is read only.');
+    }
+    $actions = ['download' => ['--download', 'fs-download', 'path'],
+                'preview' => ['--download', 'fs-download', 'path'],
+                'backup_download' => ['--backup-download', 'backup-download', 'backup'],
+                'database_download' => ['--database-download', 'database-download', 'database']];
+    [$commandMode, $action, $field] = $actions[$mode];
+    $pipes = [];
+    $process = proc_open(
+        ['/usr/bin/sudo', '-n', $root . '/bin/v-reseller-hestia', $commandMode],
+        [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
+        $pipes, null, ['PATH' => '/usr/bin:/bin'],
+    );
+    if (!is_resource($process)) {
+        http_response_code(503);
+        exit('Download service is unavailable.');
+    }
+    $downloadRequest = ['actor' => $actor, 'action' => $action,
+                        'customer' => $customer,
+                        $mode === 'database_download' ? 'job_id' : $field => $path];
+    if ($mode === 'preview') $downloadRequest['preview'] = true;
+    if ($range !== null) $downloadRequest['range'] = $range;
+    fwrite($pipes[0], json_encode($downloadRequest, JSON_THROW_ON_ERROR));
+    fclose($pipes[0]);
+    $head = fgets($pipes[1], 4096);
+    $meta = is_string($head) ? json_decode($head, true) : null;
+    if (!is_array($meta) || empty($meta['ok']) || !is_int($meta['size'] ?? null) ||
+        !is_int($meta['offset'] ?? null) || !is_int($meta['total_size'] ?? null) ||
+        $meta['size'] < 0 || $meta['offset'] < 0 || $meta['total_size'] < 0 ||
+        $meta['offset'] + $meta['size'] > $meta['total_size']) {
+        fclose($pipes[1]);
+        fclose($pipes[2]);
+        proc_close($process);
+        http_response_code(($range !== null && ($meta['error'] ?? '') === 'Invalid download range.') ? 416 : 403);
+        exit($escape($meta['error'] ?? 'Download refused.'));
+    }
+    $filename = $mode === 'database_download' ? ($meta['filename'] ?? '') : basename($path);
+    if ($mode === 'database_download' && (!is_string($filename) ||
+        !preg_match('/^[A-Za-z0-9_]{1,63}\.sql\.gz$/D', $filename))) {
+        fclose($pipes[1]);
+        fclose($pipes[2]);
+        proc_close($process);
+        exit;
+    }
+    $previewTypes = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
+    if ($mode === 'preview' && !in_array($meta['mime'] ?? null, $previewTypes, true)) {
+        fclose($pipes[1]);
+        fclose($pipes[2]);
+        proc_close($process);
+        http_response_code(403);
+        exit('Image preview refused.');
+    }
+    header('Content-Type: ' . ($mode === 'preview' ? $meta['mime'] :
+        ($mode === 'database_download' ? 'application/gzip' : 'application/octet-stream')));
+    header('X-Content-Type-Options: nosniff');
+    header('Accept-Ranges: bytes');
+    if ($range !== null) {
+        http_response_code(206);
+        header('Content-Range: bytes ' . $meta['offset'] . '-' .
+               ($meta['offset'] + $meta['size'] - 1) . '/' . $meta['total_size']);
+    }
+    header('Content-Length: ' . $meta['size']);
+    header('Content-Disposition: ' . ($mode === 'preview' ? 'inline' : 'attachment') .
+           '; filename="download"; filename*=UTF-8\'\'' . rawurlencode($filename));
+    while (!feof($pipes[1])) {
+        $chunk = fread($pipes[1], 65536);
+        if ($chunk === false) break;
+        echo $chunk;
+        flush();
+    }
+    fclose($pipes[1]);
+    fclose($pipes[2]);
+    proc_close($process);
+    exit;
+}
+
+$message = '';
+$failure = '';
+$twofaSetup = null;
+$apiSecret = null;
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    if ($readOnly || !is_string($_POST['token'] ?? null) ||
+        !hash_equals((string) ($_SESSION['token'] ?? ''), $_POST['token'])) {
+        http_response_code(403);
+        exit('Request token invalid or account is read only.');
+    }
+    $action = $_POST['action'] ?? '';
+    if (!is_string($action)) {
+        http_response_code(400);
+        exit('Invalid operation.');
+    }
+    $request = ['actor' => $actor, 'action' => $action];
+    foreach (['reseller', 'customer', 'username', 'resolution', 'password', 'email', 'panel_package', 'name', 'package', 'language', 'theme', 'confirm',
+              'job', 'minute', 'hour', 'day', 'month', 'weekday', 'command', 'kind', 'operation',
+              'domain', 'app', 'ip', 'ns1', 'ns2', 'ns3', 'ns4', 'ns5', 'ns6', 'ns7', 'ns8', 'template', 'ttl', 'soa', 'exp', 'status', 'alias', 'forward', 'redirect', 'http_code', 'log_type', 'record', 'record_type', 'value', 'priority', 'record_id', 'target_domain', 'subdirectory',
+              'account', 'quota', 'database', 'dbuser', 'backup', 'component', 'object', 'notification_id', 'exclude_web', 'exclude_dns', 'exclude_mail', 'exclude_db', 'exclude_cron', 'exclude_user', 'ftp_suffix', 'ftp_user', 'ftp_path', 'stats_user', 'ssh_key', 'key_id',
+              'destination', 'path', 'content', 'mode', 'message', 'certificate', 'private_key', 'ca_certificate', 'webmail', 'key_algo', 'relay_host', 'relay_port', 'relay_user', 'relay_password', 'db_target', 'charset', 'stats_system', 'fastcgi_duration', 'enabled', 'login_ips', 'access_key', 'api_comment', 'upload_id', 'proxy_extensions', 'selector', 'sort_order'] as $field) {
+        if (isset($_POST[$field]) && is_string($_POST[$field])) $request[$field] = $_POST[$field];
+    }
+    if (isset($_POST['allowed_packages']) && is_array($_POST['allowed_packages'])) {
+        $request['allowed_packages'] = array_values(array_filter($_POST['allowed_packages'], 'is_string'));
+    }
+    if (isset($_POST['le_aliases']) && is_array($_POST['le_aliases'])) {
+        $request['le_aliases'] = array_values($_POST['le_aliases']);
+    }
+    if (isset($_POST['api_permissions']) && is_array($_POST['api_permissions'])) {
+        $request['api_permissions'] = array_values($_POST['api_permissions']);
+    }
+    if ($action === 'resource-change' && ($request['kind'] ?? '') === 'quick-app') {
+        $options = $_POST['app_options'] ?? null;
+        if (!is_array($options) || count($options) > 50 ||
+            count(array_filter($options, 'is_string')) !== count($options)) {
+            $failure = 'Invalid application options.';
+        } else {
+            $request['app_options'] = json_encode($options, JSON_THROW_ON_ERROR);
+        }
+    }
+    if (isset($_POST['max_users']) && is_string($_POST['max_users']) && ctype_digit($_POST['max_users'])) {
+        $request['max_users'] = (int) $_POST['max_users'];
+    }
+    if ($action === 'fs-upload' || $action === 'fs-upload-chunk') {
+        $upload = $_FILES['upload'] ?? null;
+        if (!is_array($upload) || ($upload['error'] ?? null) !== UPLOAD_ERR_OK ||
+            !is_string($upload['tmp_name'] ?? null) || !is_uploaded_file($upload['tmp_name']) ||
+            !is_int($upload['size'] ?? null) || $upload['size'] < 1 || $upload['size'] > 1024 * 1024) {
+            $failure = 'Upload chunk failed or exceeds 1 MiB.';
+        } else {
+            $request['upload_path'] = $upload['tmp_name'];
+        }
+    }
+    if ($action === 'fs-upload-chunk') {
+        foreach (['size', 'offset'] as $number) {
+            if (!is_string($_POST[$number] ?? null) || !ctype_digit($_POST[$number]) ||
+                strlen($_POST[$number]) > 12) $failure = 'Invalid upload position.';
+            else $request[$number] = (int) $_POST[$number];
+        }
+        $result = $failure === '' ? $bridge($request) : ['ok' => false, 'error' => $failure];
+        header('Content-Type: application/json; charset=utf-8');
+        echo json_encode($result, JSON_THROW_ON_ERROR);
+        exit;
+    }
+    if ($action === 'database-sso') {
+        $request['client_ip'] = (string) ($_SESSION['user_combined_ip'] ?? '');
+    }
+    if ($failure === '') {
+        $result = $bridge($request);
+        if (!empty($result['ok'])) {
+            if ($action === 'database-sso') {
+                $alias = (string) ($_SESSION['DB_PMA_ALIAS'] ?? 'phpmyadmin');
+                if (!preg_match('/^[A-Za-z0-9_-]{1,64}$/D', $alias)) $alias = 'phpmyadmin';
+                $panelHost = $_SERVER['HTTP_HOST'] ?? '';
+                $panelHost = is_string($panelHost) ? preg_replace('/:[0-9]{1,5}$/D', '', $panelHost) : '';
+                if (($result['customer'] ?? null) !== ($request['customer'] ?? null) ||
+                    ($result['database'] ?? null) !== ($request['database'] ?? null) ||
+                    !is_string($panelHost) || !filter_var($panelHost, FILTER_VALIDATE_DOMAIN, FILTER_FLAG_HOSTNAME) ||
+                    !str_contains($panelHost, '.') || filter_var($panelHost, FILTER_VALIDATE_IP) ||
+                    !is_string($result['host'] ?? null) ||
+                    !preg_match('/^[A-Za-z0-9._:-]{1,253}$/D', $result['host']) ||
+                    !is_int($result['exp'] ?? null) ||
+                    !is_string($result['hestia_token'] ?? null) ||
+                    !preg_match('/^[a-f0-9]{64}$/D', $result['hestia_token'])) {
+                    http_response_code(502);
+                    exit('Invalid phpMyAdmin sign-in response.');
+                }
+                $query = http_build_query(['host' => $result['host'],
+                    'database' => $result['database'], 'user' => $result['customer'],
+                    'exp' => $result['exp'], 'hestia_token' => $result['hestia_token']],
+                    '', '&', PHP_QUERY_RFC3986);
+                header('Location: https://' . $panelHost . '/' . $alias . '/hestia-sso.php?' . $query, true, 303);
+                exit;
+            }
+            $message = isset($result['job_id'])
+                ? ($action === 'database-export-start' ? 'Database export started. Its status appears below.' : 'ZIP job started. Its status appears below.')
+                : 'Operation completed.';
+            if ($action === 'account-change' &&
+                in_array($request['operation'] ?? '', ['twofa-enable', 'twofa-show'], true) &&
+                ($result['customer'] ?? null) === ($_GET['customer'] ?? null) &&
+                is_array($result['twofa_setup'] ?? null)) {
+                $twofaSetup = $result['twofa_setup'];
+            }
+            if (in_array($action, ['api-create', 'api-show'], true) &&
+                ($result['customer'] ?? null) === ($_GET['customer'] ?? null) &&
+                is_array($result['api_secret'] ?? null)) {
+                $apiSecret = $result['api_secret'];
+            }
+        }
+        else $failure = (string) ($result['error'] ?? 'Operation refused.');
+    }
+} elseif ($_SERVER['REQUEST_METHOD'] !== 'GET') {
+    http_response_code(405);
+    exit('Method not supported.');
+}
+
+$state = $bridge(['actor' => $actor, 'action' => 'inventory']);
+if (empty($state['ok'])) {
+    http_response_code(403);
+    exit($escape($state['error'] ?? 'Reseller access unavailable.'));
+}
+$token = (string) ($_SESSION['token'] ?? '');
+$role = $state['role'] ?? '';
+$packages = $state['packages'] ?? [];
+$services = $state['services'] ?? [];
+$allowed = $state['allowed_packages'] ?? [];
+$selectedCustomer = is_string($_GET['customer'] ?? null) ? $_GET['customer'] : '';
+$selectedCustomerSuspended = false;
+foreach (($state['customers'] ?? []) as $customer) {
+    if (($customer['username'] ?? '') === $selectedCustomer) {
+        $selectedCustomerSuspended = !empty($customer['suspended']);
+        break;
+    }
+}
+$view = is_string($_GET['view'] ?? null) ? $_GET['view'] : 'web';
+$domain = is_string($_GET['domain'] ?? null) ? $_GET['domain'] : '';
+$backupName = is_string($_GET['backup'] ?? null) ? $_GET['backup'] : '';
+$filePath = is_string($_GET['path'] ?? null) ? $_GET['path'] : '';
+$filePageRaw = $_GET['page'] ?? '0';
+$filePage = is_string($filePageRaw) && strlen($filePageRaw) <= 7 && ctype_digit($filePageRaw)
+    ? (int) $filePageRaw : 0;
+$searchQuery = is_string($_GET['q'] ?? null) ? $_GET['q'] : '';
+$searchPageRaw = $_GET['search_page'] ?? '0';
+$searchPage = is_string($searchPageRaw) && strlen($searchPageRaw) <= 7 && ctype_digit($searchPageRaw)
+    ? (int) $searchPageRaw : 0;
+$editFile = is_string($_GET['file'] ?? null) ? $_GET['file'] : '';
+$cron = null;
+$resources = null;
+$files = null;
+$archiveJobs = null;
+$searchResults = null;
+$databaseExports = null;
+$editor = null;
+$profile = null;
+$sshKeys = null;
+$apiKeys = null;
+$terminal = null;
+if ($role === 'reseller' && $selectedCustomer !== '') {
+    if ($view === 'cron') {
+        $cron = $bridge(['actor' => $actor, 'action' => 'cron-list', 'customer' => $selectedCustomer]);
+    } elseif (in_array($view, ['web', 'web-domain', 'web-logs', 'quick-apps', 'quick-app', 'dns', 'dns-domain', 'mail', 'mail-domain', 'mail-dns', 'db', 'backup', 'backup-detail', 'backup-exclusions', 'dns-records', 'mail-accounts', 'stats', 'history', 'logins', 'notifications'], true)) {
+        $resources = $bridge(['actor' => $actor, 'action' => 'resource-list', 'customer' => $selectedCustomer,
+                              'kind' => $view, 'domain' => $domain, 'app' => is_string($_GET['app'] ?? null) ? $_GET['app'] : '', 'backup' => $backupName,
+                              'log_type' => is_string($_GET['log_type'] ?? null) ? $_GET['log_type'] : 'access']);
+        if ($view === 'db' && !empty($resources['ok'])) {
+            $databaseExports = $bridge(['actor' => $actor, 'action' => 'database-exports',
+                                        'customer' => $selectedCustomer]);
+        }
+    } elseif ($view === 'files') {
+        $files = $bridge(['actor' => $actor, 'action' => 'fs-list', 'customer' => $selectedCustomer,
+                          'path' => $filePath, 'page' => $filePage]);
+        if ($searchQuery !== '') {
+            $searchResults = $bridge(['actor' => $actor, 'action' => 'fs-search',
+                                      'customer' => $selectedCustomer, 'path' => $filePath,
+                                      'query' => $searchQuery, 'page' => $searchPage]);
+        }
+        $archiveJobs = $bridge(['actor' => $actor, 'action' => 'fs-archive-jobs',
+                                'customer' => $selectedCustomer]);
+        if ($editFile !== '') {
+            $editor = $bridge(['actor' => $actor, 'action' => 'fs-read', 'customer' => $selectedCustomer,
+                               'path' => $editFile]);
+        }
+    } elseif ($view === 'account') {
+        $profile = $bridge(['actor' => $actor, 'action' => 'account-view', 'customer' => $selectedCustomer]);
+        $sshKeys = $bridge(['actor' => $actor, 'action' => 'ssh-list', 'customer' => $selectedCustomer]);
+        $apiKeys = $bridge(['actor' => $actor, 'action' => 'api-list', 'customer' => $selectedCustomer]);
+    } elseif ($view === 'terminal') {
+        $terminal = $bridge(['actor' => $actor, 'action' => 'terminal-status', 'customer' => $selectedCustomer]);
+    }
+}
+?><!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reseller for Hestia</title>
+<style>
+body{font:16px/1.5 system-ui,sans-serif;background:#f4f6f9;color:#1c2633;margin:0}
+header{background:#242d3d;color:#fff;padding:1rem max(1rem,calc((100vw - 1100px)/2))}
+header a{color:#fff} main{max-width:1100px;margin:2rem auto;padding:0 1rem}
+h1{margin:.2rem 0} h2{margin-top:0} section{background:#fff;border:1px solid #dfe4eb;border-radius:8px;padding:1.25rem;margin:1.25rem 0}
+form{display:flex;flex-wrap:wrap;gap:.65rem;align-items:end;margin:.6rem 0}label{display:flex;flex-direction:column;gap:.25rem;font-size:.9rem}
+input,select,textarea,button{font:inherit;padding:.45rem .6rem;border:1px solid #aeb8c5;border-radius:4px}button{background:#1b70b4;color:#fff;border-color:#1b70b4;cursor:pointer}button:disabled{opacity:.55;cursor:not-allowed}
+table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:.6rem;border-bottom:1px solid #e8ebef;vertical-align:top}.actions{display:flex;flex-wrap:wrap;gap:.4rem}
+.notice{padding:.75rem;border-radius:4px;background:#e6f4ea}.error{background:#fce8e6}.muted{color:#566273}details{margin:.5rem 0}summary{cursor:pointer}
+.terminal-screen{height:420px;background:#10151d;padding:.5rem;overflow:hidden}.terminal-screen .xterm{height:100%}
+</style>
+</head>
+<body>
+<header><a href="/">Hestia</a> / Reseller</header>
+<main>
+<h1>Reseller for Hestia</h1>
+<?php if ($message): ?><p class="notice"><?= $escape($message) ?></p><?php endif; ?>
+<?php if ($failure): ?><p class="notice error"><?= $escape($failure) ?></p><?php endif; ?>
+<?php if (!empty($state['pending_web_ip_changes'])): ?>
+<section><h2>Pending WEB IP changes</h2><p>A WEB IP change stopped before its WEB, DNS and MAIL steps could be verified. Recover it before managing that customer or uninstalling the addon.</p>
+<?php foreach ($state['pending_web_ip_changes'] as $pendingIp): ?><form method="post"><input type="hidden" name="token" value="<?= $escape($token) ?>"><input type="hidden" name="action" value="recover-web-ip"><input type="hidden" name="customer" value="<?= $escape($pendingIp['customer'] ?? '') ?>"><label>Customer<input value="<?= $escape($pendingIp['customer'] ?? '') ?>" disabled></label><label>WEB domain<input value="<?= $escape($pendingIp['domain'] ?? '') ?>" disabled></label><label>Target IP<input value="<?= $escape($pendingIp['target'] ?? '') ?>" disabled></label><label>Status<input value="<?= $escape($pendingIp['status'] ?? '') ?>" disabled></label><label>Type <?= $escape($pendingIp['domain'] ?? '') ?><input name="confirm" required></label><button <?= $readOnly ? 'disabled' : '' ?>>Recover WEB IP change</button></form><?php endforeach; ?>
+</section>
+<?php endif; ?>
+<?php if (!empty($state['pending_dkim_changes'])): ?>
+<section><h2>Pending DKIM selector changes</h2><p>Finish the saved selector change before managing that customer or uninstalling the addon. A recovered key may require updating external DNS.</p>
+<?php foreach ($state['pending_dkim_changes'] as $pendingDkim): ?><form method="post"><input type="hidden" name="token" value="<?= $escape($token) ?>"><input type="hidden" name="action" value="recover-dkim"><input type="hidden" name="customer" value="<?= $escape($pendingDkim['customer'] ?? '') ?>"><label>Customer<input value="<?= $escape($pendingDkim['customer'] ?? '') ?>" disabled></label><label>MAIL domain<input value="<?= $escape($pendingDkim['domain'] ?? '') ?>" disabled></label><label>New selector<input value="<?= $escape($pendingDkim['target'] ?? '') ?>" disabled></label><label>Status<input value="<?= $escape($pendingDkim['status'] ?? '') ?>" disabled></label><label>Type <?= $escape($pendingDkim['domain'] ?? '') ?><input name="confirm" required></label><button <?= $readOnly ? 'disabled' : '' ?>>Recover DKIM selector</button></form><?php endforeach; ?>
+</section>
+<?php endif; ?>
+<?php if ($role === 'admin'): ?>
+<?php if (!empty($state['stale_customers'])): ?>
+<section><h2>Stale customer links</h2><p class="muted">A native account was removed or replaced outside the addon. Detaching removes only the old reseller ownership link; it does not change any Hestia account or content. Pending jobs and incomplete native accounts require administrator review.</p>
+<?php foreach ($state['stale_customers'] as $stale): ?>
+<p><?= $escape($stale['username'] ?? '') ?> · <?= $escape($stale['reseller'] ?? '') ?> · <?= $escape($stale['status'] ?? '') ?></p>
+<?php if (in_array(($stale['status'] ?? ''), ['missing', 'replaced'], true)): ?>
+<form method="post"><input type="hidden" name="token" value="<?= $escape($token) ?>"><input type="hidden" name="action" value="detach-stale-customer"><input type="hidden" name="customer" value="<?= $escape($stale['username']) ?>"><label>Type <?= $escape($stale['username']) ?><input name="confirm" required></label><button <?= $readOnly ? 'disabled' : '' ?>>Detach old link</button></form>
+<?php endif; ?>
+<?php endforeach; ?></section>
+<?php endif; ?>
+<section><h2>Create reseller</h2>
+<form method="post"><input type="hidden" name="token" value="<?= $escape($token) ?>"><input type="hidden" name="action" value="create-reseller">
+<label>Username<input name="reseller" required pattern="[A-Za-z](?:[A-Za-z0-9_-]{0,28}[A-Za-z0-9])?"></label>
+<label>Password<input name="password" type="password" required minlength="12" autocomplete="new-password"></label>
+<label>Email<input name="email" type="email" required></label>
+<label>Name<input name="name" required></label>
+<label>Reseller account package<select name="panel_package" required><?php foreach ($packages as $package): ?><option value="<?= $escape($package) ?>"><?= $escape($package) ?></option><?php endforeach; ?></select></label>
+<label>Customer limit<input name="max_users" type="number" min="1" max="100000" value="10" required></label>
+<fieldset><legend>Packages available to customers</legend><?php foreach ($packages as $package): ?><label><input type="checkbox" name="allowed_packages[]" value="<?= $escape($package) ?>"> <?= $escape($package) ?></label><?php endforeach; ?></fieldset>
+<button <?= $readOnly ? 'disabled' : '' ?>>Create</button></form></section>
+<section><h2>Resellers</h2><table><thead><tr><th>Username</th><th>Customers</th><th>Packages</th><th>Status</th></tr></thead><tbody>
+<?php foreach (($state['resellers'] ?? []) as $reseller): ?><tr><td><?= $escape($reseller['username'] ?? '') ?></td><td><?= $escape($reseller['customer_count'] ?? '') ?> / <?= $escape($reseller['max_users'] ?? '') ?></td><td><?= $escape(implode(', ', $reseller['allowed_packages'] ?? [])) ?></td><td><?= $escape($reseller['status'] ?? '') ?>
+<?php if (($reseller['status'] ?? '') === 'active'): ?><details><summary>Edit access</summary><form method="post"><input type="hidden" name="token" value="<?= $escape($token) ?>"><input type="hidden" name="action" value="update-reseller"><input type="hidden" name="reseller" value="<?= $escape($reseller['username']) ?>"><label>Customer limit<input name="max_users" type="number" min="1" max="100000" value="<?= $escape($reseller['max_users']) ?>" required></label><fieldset><legend>Allowed packages</legend><?php foreach ($packages as $package): ?><label><input type="checkbox" name="allowed_packages[]" value="<?= $escape($package) ?>" <?= in_array($package, $reseller['allowed_packages'] ?? [], true) ? 'checked' : '' ?>> <?= $escape($package) ?></label><?php endforeach; ?></fieldset><button <?= $readOnly ? 'disabled' : '' ?>>Save</button></form></details><?php endif; ?>
+<?php foreach (($reseller['customers'] ?? []) as $client): ?>
+<details><summary>Transfer <?= $escape($client) ?></summary><form method="post"><input type="hidden" name="token" value="<?= $escape($token) ?>"><input type="hidden" name="action" value="transfer-customer"><input type="hidden" name="reseller" value="<?= $escape($reseller['username']) ?>"><input type="hidden" name="customer" value="<?= $escape($client) ?>"><label>Destination<select name="destination" required><?php foreach (($state['resellers'] ?? []) as $target): if ($target['username'] === $reseller['username'] || $target['status'] !== 'active') continue; ?><option value="<?= $escape($target['username']) ?>"><?= $escape($target['username']) ?></option><?php endforeach; ?></select></label><button <?= $readOnly ? 'disabled' : '' ?>>Transfer</button></form></details>
+<?php endforeach; ?>
+<?php if (empty($reseller['customers'])): ?><details><summary>Remove reseller access</summary><p class="muted">The native Hestia account remains.</p><form method="post"><input type="hidden" name="token" value="<?= $escape($token) ?>"><input type="hidden" name="action" value="remove-reseller"><input type="hidden" name="reseller" value="<?= $escape($reseller['username']) ?>"><label>Type <?= $escape($reseller['username']) ?><input name="confirm" required></label><button <?= $readOnly ? 'disabled' : '' ?>>Remove access</button></form></details><?php endif; ?>
+</td></tr><?php endforeach; ?>
+</tbody></table></section>
+<?php if (!empty($state['pending_operations'])): ?>
+<section><h2>Pending account operations</h2><p class="muted">A Hestia command or the following database update did not finish. Check the native account before resolving.</p>
+<table><thead><tr><th>Username</th><th>Type / owner</th><th>Expected package</th><th>Native account</th><th>Resolution</th></tr></thead><tbody>
+<?php foreach ($state['pending_operations'] as $pending): $pendingName = $pending['username'] ?? ''; ?>
+<tr><td><?= $escape($pendingName) ?></td><td><?= $escape($pending['kind'] ?? '') ?> / <?= $escape($pending['reseller'] ?? '') ?></td><td><?= $escape($pending['package'] ?? '') ?></td><td><?= $escape($pending['native'] ?? '') ?></td><td>
+<?php if (($pending['kind'] ?? '') === 'delete-customer'): ?>
+<?php if (($pending['native'] ?? '') === 'missing'): ?><form method="post"><input type="hidden" name="token" value="<?= $escape($token) ?>"><input type="hidden" name="action" value="recover-deletion"><input type="hidden" name="username" value="<?= $escape($pendingName) ?>"><input type="hidden" name="resolution" value="finish"><label>Type <?= $escape($pendingName) ?><input name="confirm" required></label><button <?= $readOnly ? 'disabled' : '' ?>>Finish deletion</button></form><?php endif; ?>
+<?php if (($pending['native'] ?? '') === 'matching'): ?><form method="post"><input type="hidden" name="token" value="<?= $escape($token) ?>"><input type="hidden" name="action" value="recover-deletion"><input type="hidden" name="username" value="<?= $escape($pendingName) ?>"><input type="hidden" name="resolution" value="cancel"><label>Type <?= $escape($pendingName) ?><input name="confirm" required></label><button <?= $readOnly ? 'disabled' : '' ?>>Cancel pending deletion</button></form><?php endif; ?>
+<?php else: ?>
+<?php if (($pending['native'] ?? '') === 'matching'): ?><form method="post"><input type="hidden" name="token" value="<?= $escape($token) ?>"><input type="hidden" name="action" value="recover-creation"><input type="hidden" name="username" value="<?= $escape($pendingName) ?>"><input type="hidden" name="resolution" value="link"><label>Type <?= $escape($pendingName) ?><input name="confirm" required></label><button <?= $readOnly ? 'disabled' : '' ?>>Link native account</button></form><?php endif; ?>
+<?php if (($pending['native'] ?? '') === 'missing'): ?><form method="post"><input type="hidden" name="token" value="<?= $escape($token) ?>"><input type="hidden" name="action" value="recover-creation"><input type="hidden" name="username" value="<?= $escape($pendingName) ?>"><input type="hidden" name="resolution" value="clear"><label>Type <?= $escape($pendingName) ?><input name="confirm" required></label><button <?= $readOnly ? 'disabled' : '' ?>>Clear after checking Hestia</button></form><?php endif; ?>
+<?php endif; ?>
+</td></tr><?php endforeach; ?></tbody></table></section>
+<?php endif; ?>
+<?php else: ?>
+<section><h2>Create customer</h2><p class="muted">Allowed packages: <?= $escape(implode(', ', $allowed)) ?></p>
+<form method="post"><input type="hidden" name="token" value="<?= $escape($token) ?>"><input type="hidden" name="action" value="create-customer">
+<label>Username<input name="customer" required pattern="[A-Za-z](?:[A-Za-z0-9_-]{0,28}[A-Za-z0-9])?"></label>
+<label>Password<input name="password" type="password" required minlength="12" autocomplete="new-password"></label>
+<label>Email<input name="email" type="email" required></label>
+<label>Name<input name="name" required></label>
+<label>Package<select name="package" required><?php foreach ($allowed as $package): ?><option value="<?= $escape($package) ?>"><?= $escape($package) ?></option><?php endforeach; ?></select></label>
+<button <?= $readOnly ? 'disabled' : '' ?>>Create</button></form></section>
+<?php if (!empty($state['pending_operations'])): ?><section><h2>Pending customer operations</h2><p class="muted">An administrator must review these Hestia accounts before the customer can be used again.</p><ul><?php foreach ($state['pending_operations'] as $pending): ?><li><?= $escape($pending['username'] ?? '') ?> — <?= $escape($pending['kind'] ?? '') ?> — <?= $escape($pending['native'] ?? '') ?></li><?php endforeach; ?></ul></section><?php endif; ?>
+<section><h2>Customers</h2><table><thead><tr><th>Username</th><th>Package</th><th>Status</th><th>Actions</th></tr></thead><tbody>
+<?php foreach (($state['customers'] ?? []) as $customer): $username = $customer['username'] ?? ''; ?><tr>
+<td><a href="?customer=<?= rawurlencode((string) $username) ?>"><?= $escape($username) ?></a></td><td><?= $escape(($customer['status'] ?? '') === 'active' ? (!empty($customer['suspended']) ? 'Suspended' : 'Active') : (($customer['status'] ?? '') === 'deletion_pending' ? 'Deletion pending review' : (($customer['status'] ?? '') === 'web_ip_pending' ? 'WEB IP recovery needed' : (($customer['status'] ?? '') === 'dkim_pending' ? 'DKIM recovery needed' : 'Account changed')))) ?></td>
+<td><div class="actions">
+<?php if (($customer['status'] ?? '') === 'active'): ?>
+<form method="post"><input type="hidden" name="token" value="<?= $escape($token) ?>"><input type="hidden" name="customer" value="<?= $escape($username) ?>"><input type="hidden" name="action" value="<?= !empty($customer['suspended']) ? 'unsuspend' : 'suspend' ?>"><button <?= $readOnly ? 'disabled' : '' ?>><?= !empty($customer['suspended']) ? 'Restore' : 'Suspend' ?></button></form>
+<form method="post"><input type="hidden" name="token" value="<?= $escape($token) ?>"><input type="hidden" name="customer" value="<?= $escape($username) ?>"><input type="hidden" name="action" value="change-package"><select name="package" aria-label="Package for <?= $escape($username) ?>"><?php foreach ($allowed as $package): ?><option value="<?= $escape($package) ?>" <?= ($customer['package'] ?? '') === $package ? 'selected' : '' ?>><?= $escape($package) ?></option><?php endforeach; ?></select><button <?= $readOnly ? 'disabled' : '' ?>>Change</button></form>
+<details><summary>Delete</summary><form method="post"><input type="hidden" name="token" value="<?= $escape($token) ?>"><input type="hidden" name="customer" value="<?= $escape($username) ?>"><input type="hidden" name="action" value="delete-customer"><label>Type <?= $escape($username) ?><input name="confirm" required></label><button <?= $readOnly ? 'disabled' : '' ?>>Delete permanently</button></form></details>
+<?php endif; ?>
+</div></td></tr><?php endforeach; ?>
+</tbody></table></section>
+<?php if ($selectedCustomer !== ''): ?>
+<section><h2><?= $escape($selectedCustomer) ?></h2><nav aria-label="Customer resources">
+<?php foreach (['account' => 'Account', 'web' => 'WEB', 'dns' => 'DNS', 'mail' => 'MAIL', 'db' => 'DB', 'cron' => 'CRON', 'backup' => 'BACKUP', 'files' => 'Files', 'terminal' => 'Terminal', 'stats' => 'Statistics', 'history' => 'History', 'logins' => 'Logins', 'notifications' => 'Notices'] as $tab => $label): if (!in_array($tab, ['account', 'files', 'terminal', 'stats', 'history', 'logins', 'notifications'], true) && empty($services[$tab])) continue; ?>
+<a href="?customer=<?= rawurlencode($selectedCustomer) ?>&amp;view=<?= rawurlencode($tab) ?>" style="margin-right:1rem"><?= $escape($label) ?></a>
+<?php endforeach; ?></nav></section>
+<?php if ($resources !== null) require __DIR__ . ($view === 'web-domain' ? '/web_domain.php' : ($view === 'web-logs' ? '/web_logs.php' : (in_array($view, ['quick-apps', 'quick-app'], true) ? '/quick_apps.php' : ($view === 'dns-domain' ? '/dns_domain.php' : ($view === 'mail-domain' ? '/mail_domain.php' : ($view === 'mail-dns' ? '/mail_dns.php' : ($view === 'backup-detail' ? '/backup_detail.php' : ($view === 'backup-exclusions' ? '/backup_exclusions.php' : (in_array($view, ['stats', 'history', 'logins', 'notifications'], true) ? '/customer_feeds.php' : '/resources.php'))))))))); ?>
+<?php if ($files !== null) require __DIR__ . '/files.php'; ?>
+<?php if ($profile !== null) require __DIR__ . '/account.php'; ?>
+<?php if ($terminal !== null) require __DIR__ . '/terminal.php'; ?>
+<?php if ($view === 'cron'): ?>
+<?php if (empty($cron['ok'])): ?><p class="notice error"><?= $escape($cron['error'] ?? 'Customer resources are unavailable.') ?></p>
+<?php else: ?>
+<section><h2><?= $escape($selectedCustomer) ?> / CRON</h2>
+<p>Job notifications: <?= !empty($cron['notifications_enabled']) ? 'enabled' : 'disabled' ?></p>
+<form method="post" action="?customer=<?= rawurlencode($selectedCustomer) ?>&amp;view=cron"><input type="hidden" name="token" value="<?= $escape($token) ?>"><input type="hidden" name="customer" value="<?= $escape($selectedCustomer) ?>"><input type="hidden" name="action" value="cron-notifications-<?= !empty($cron['notifications_enabled']) ? 'disable' : 'enable' ?>"><button <?= $readOnly ? 'disabled' : '' ?>><?= !empty($cron['notifications_enabled']) ? 'Disable' : 'Enable' ?> job notifications</button></form>
+<form method="post" action="?customer=<?= rawurlencode($selectedCustomer) ?>"><input type="hidden" name="token" value="<?= $escape($token) ?>"><input type="hidden" name="action" value="cron-add"><input type="hidden" name="customer" value="<?= $escape($selectedCustomer) ?>">
+<label>Minute<input name="minute" value="*" required></label><label>Hour<input name="hour" value="*" required></label><label>Day<input name="day" value="*" required></label><label>Month<input name="month" value="*" required></label><label>Weekday<input name="weekday" value="*" required></label><label>Command<input name="command" required size="40"></label><button <?= $readOnly ? 'disabled' : '' ?>>Add job</button></form>
+<table><thead><tr><th>Job</th><th>Schedule</th><th>Command</th><th>Status/actions</th></tr></thead><tbody>
+<?php foreach (($cron['jobs'] ?? []) as $jobId => $job): if (!is_array($job)) continue; ?>
+<tr><td><?= $escape($jobId) ?></td><td><?= $escape(implode(' ', [$job['MIN'] ?? '', $job['HOUR'] ?? '', $job['DAY'] ?? '', $job['MONTH'] ?? '', $job['WDAY'] ?? ''])) ?></td><td><?= $escape($job['CMD'] ?? '') ?></td><td>
+<form method="post" action="?customer=<?= rawurlencode($selectedCustomer) ?>"><input type="hidden" name="token" value="<?= $escape($token) ?>"><input type="hidden" name="customer" value="<?= $escape($selectedCustomer) ?>"><input type="hidden" name="job" value="<?= $escape($jobId) ?>"><input type="hidden" name="action" value="<?= ($job['SUSPENDED'] ?? '') === 'yes' ? 'cron-unsuspend' : 'cron-suspend' ?>"><button <?= $readOnly ? 'disabled' : '' ?>><?= ($job['SUSPENDED'] ?? '') === 'yes' ? 'Enable' : 'Pause' ?></button></form>
+<details><summary>Edit job</summary><form method="post" action="?customer=<?= rawurlencode($selectedCustomer) ?>"><input type="hidden" name="token" value="<?= $escape($token) ?>"><input type="hidden" name="customer" value="<?= $escape($selectedCustomer) ?>"><input type="hidden" name="job" value="<?= $escape($jobId) ?>"><input type="hidden" name="action" value="cron-change"><label>Minute<input name="minute" value="<?= $escape($job['MIN'] ?? '') ?>" required></label><label>Hour<input name="hour" value="<?= $escape($job['HOUR'] ?? '') ?>" required></label><label>Day<input name="day" value="<?= $escape($job['DAY'] ?? '') ?>" required></label><label>Month<input name="month" value="<?= $escape($job['MONTH'] ?? '') ?>" required></label><label>Weekday<input name="weekday" value="<?= $escape($job['WDAY'] ?? '') ?>" required></label><label>Command<input name="command" value="<?= $escape($job['CMD'] ?? '') ?>" required size="40"></label><button <?= $readOnly ? 'disabled' : '' ?>>Save</button></form></details>
+<details><summary>Delete job</summary><form method="post" action="?customer=<?= rawurlencode($selectedCustomer) ?>"><input type="hidden" name="token" value="<?= $escape($token) ?>"><input type="hidden" name="customer" value="<?= $escape($selectedCustomer) ?>"><input type="hidden" name="job" value="<?= $escape($jobId) ?>"><input type="hidden" name="action" value="cron-delete"><label>Type job number <?= $escape($jobId) ?><input name="confirm" required></label><button <?= $readOnly ? 'disabled' : '' ?>>Delete</button></form></details>
+</td></tr>
+<?php endforeach; ?>
+</tbody></table></section>
+<?php endif; ?>
+<?php endif; ?>
+<?php endif; ?>
+<?php endif; ?>
+</main></body></html>

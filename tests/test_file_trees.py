@@ -1,0 +1,66 @@
+"""Folder copy and recursive deletion keep the customer home boundary."""
+
+import os
+from pathlib import Path
+import tempfile
+import unittest
+
+
+@unittest.skipUnless(os.name == 'posix' and hasattr(os, 'O_PATH'), 'Linux file descriptors required')
+class FileTreeTests(unittest.TestCase):
+    def test_nested_copy_and_confirmed_delete(self):
+        from src import fs_worker
+
+        with tempfile.TemporaryDirectory() as home:
+            root = Path(home)
+            (root / 'source/sub').mkdir(parents=True)
+            (root / 'source/sub/item.txt').write_text('kept', encoding='utf-8')
+            os.chmod(root / 'source', 0o700)
+            os.chmod(root / 'source/sub', 0o750)
+            home_fd = os.open(home, os.O_PATH | os.O_DIRECTORY)
+            try:
+                with self.assertRaises(fs_worker.Refused):
+                    fs_worker.operate(dict(home_fd=home_fd, action='fs-copy',
+                                           path='source', destination='source/inside'))
+                fs_worker.operate(dict(home_fd=home_fd, action='fs-copy',
+                                       path='source', destination='copied'))
+                self.assertEqual((root / 'copied/sub/item.txt').read_text(encoding='utf-8'), 'kept')
+                self.assertEqual((root / 'copied').stat().st_mode & 0o777, 0o700)
+                self.assertEqual((root / 'copied/sub').stat().st_mode & 0o777, 0o750)
+                with self.assertRaises(fs_worker.Refused):
+                    fs_worker.operate(dict(home_fd=home_fd, action='fs-delete-tree',
+                                           path='source', confirm='wrong'))
+                fs_worker.operate(dict(home_fd=home_fd, action='fs-delete-tree',
+                                       path='source', confirm='source'))
+                self.assertFalse((root / 'source').exists())
+                self.assertEqual((root / 'copied/sub/item.txt').read_text(encoding='utf-8'), 'kept')
+            finally:
+                os.close(home_fd)
+
+    def test_symlink_is_not_copied_or_followed_by_delete(self):
+        from src import fs_worker
+
+        with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as outside:
+            root = Path(home)
+            foreign = Path(outside) / 'protected.txt'
+            foreign.write_text('safe', encoding='utf-8')
+            (root / 'source').mkdir()
+            (root / 'source/good.txt').write_text('good', encoding='utf-8')
+            (root / 'source/link').symlink_to(foreign)
+            home_fd = os.open(home, os.O_PATH | os.O_DIRECTORY)
+            try:
+                with self.assertRaises(fs_worker.Refused):
+                    fs_worker.operate(dict(home_fd=home_fd, action='fs-copy',
+                                           path='source', destination='copied'))
+                self.assertFalse((root / 'copied').exists())
+                self.assertFalse(any(item.name.startswith('.reseller-copy-') for item in root.iterdir()))
+                fs_worker.operate(dict(home_fd=home_fd, action='fs-delete-tree',
+                                       path='source', confirm='source'))
+                self.assertFalse((root / 'source').exists())
+                self.assertEqual(foreign.read_text(encoding='utf-8'), 'safe')
+            finally:
+                os.close(home_fd)
+
+
+if __name__ == '__main__':
+    unittest.main()

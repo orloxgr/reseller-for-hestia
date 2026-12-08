@@ -1,0 +1,64 @@
+<?php
+declare(strict_types=1);
+
+if (empty($resources['ok']) || !is_array($resources['rows'] ?? null)):
+?>
+<p class="notice error"><?= $escape($resources['error'] ?? 'Customer information is unavailable.') ?></p>
+<?php return; endif;
+$rows = array_reverse($resources['rows'], true);
+$titles = ['stats' => 'Monthly statistics', 'history' => 'Activity history',
+           'logins' => 'Login history', 'notifications' => 'Notifications'];
+$columns = [
+    'history' => ['DATE' => 'Date', 'TIME' => 'Time', 'LEVEL' => 'Level',
+                  'CATEGORY' => 'Category', 'MESSAGE' => 'Message'],
+    'logins' => ['DATE' => 'Date', 'TIME' => 'Time', 'IP' => 'IP',
+                'ACTION' => 'Action', 'STATUS' => 'Status',
+                'USER_AGENT' => 'Browser', 'ACTIVE' => 'Active'],
+    'notifications' => ['DATE' => 'Date', 'TIME' => 'Time', 'TOPIC' => 'Topic',
+                        'NOTICE' => 'Message', 'TYPE' => 'Type', 'ACK' => 'Read'],
+];
+$metrics = ['PACKAGE' => 'Package', 'IP_OWNED' => 'Assigned IPs',
+            'DISK_QUOTA' => 'Disk quota', 'U_DISK' => 'Disk used',
+            'U_DISK_DIRS' => 'Files disk', 'U_DISK_WEB' => 'WEB disk',
+            'U_DISK_MAIL' => 'MAIL disk', 'U_DISK_DB' => 'DB disk',
+            'BANDWIDTH' => 'Bandwidth limit', 'U_BANDWIDTH' => 'Bandwidth used',
+            'U_WEB_DOMAINS' => 'WEB domains', 'U_WEB_SSL' => 'WEB SSL',
+            'U_WEB_ALIASES' => 'WEB aliases', 'U_DNS_DOMAINS' => 'DNS zones',
+            'U_DNS_RECORDS' => 'DNS records', 'U_MAIL_DOMAINS' => 'MAIL domains',
+            'U_MAIL_DKIM' => 'MAIL DKIM', 'U_MAIL_ACCOUNTS' => 'Mailboxes',
+            'U_DATABASES' => 'Databases', 'U_CRON_JOBS' => 'CRON jobs',
+            'U_BACKUPS' => 'Backups'];
+?>
+<section><h2><?= $escape($titles[$view] ?? 'Customer information') ?></h2>
+<?php if (!$rows): ?><p>No records yet.</p>
+<?php elseif ($view === 'stats'): ?>
+<?php foreach ($rows as $period => $row): if (!is_array($row)) continue; ?>
+<details><summary><?= $escape((string) $period) ?></summary>
+<table><thead><tr><th>Metric</th><th>Value</th></tr></thead><tbody>
+<?php foreach ($metrics as $field => $label): ?>
+<tr><td><?= $escape($label) ?></td><td><?= $escape((string) ($row[$field] ?? '')) ?></td></tr>
+<?php endforeach; ?>
+</tbody></table></details>
+<?php endforeach; ?>
+<?php else: $selected = $columns[$view] ?? []; ?>
+<table><thead><tr><?php foreach ($selected as $label): ?><th><?= $escape($label) ?></th><?php endforeach; ?><?php if ($view === 'notifications'): ?><th>Actions</th><?php endif; ?></tr></thead><tbody>
+<?php foreach ($rows as $rowId => $row): if (!is_array($row)) continue; ?><tr>
+<?php foreach ($selected as $field => $label): ?><td><?= $escape((string) ($row[$field] ?? '')) ?></td><?php endforeach; ?>
+<?php if ($view === 'notifications' && preg_match('/^[1-9][0-9]{0,8}$/D', (string) $rowId)): ?>
+<td><?php foreach (['ack' => 'Mark read', 'delete' => 'Delete'] as $operation => $label):
+    if ($operation === 'ack' && ($row['ACK'] ?? '') === 'yes') continue; ?>
+<form method="post" action="?customer=<?= rawurlencode($selectedCustomer) ?>&amp;view=notifications">
+<input type="hidden" name="token" value="<?= $escape($token) ?>">
+<input type="hidden" name="customer" value="<?= $escape($selectedCustomer) ?>">
+<input type="hidden" name="action" value="resource-change">
+<input type="hidden" name="kind" value="notification">
+<input type="hidden" name="operation" value="<?= $escape($operation) ?>">
+<input type="hidden" name="notification_id" value="<?= $escape((string) $rowId) ?>">
+<?php if ($operation === 'delete'): ?><label>Type <?= $escape((string) $rowId) ?><input name="confirm" required></label><?php endif; ?>
+<button <?= $readOnly ? 'disabled' : '' ?>><?= $escape($label) ?></button></form>
+<?php endforeach; ?></td>
+<?php endif; ?>
+</tr><?php endforeach; ?>
+</tbody></table>
+<?php endif; ?>
+</section>

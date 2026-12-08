@@ -1,0 +1,4067 @@
+#!/usr/bin/env python3
+"""Privileged, narrow reseller operations for the Hestia panel route."""
+
+from __future__ import annotations
+
+from contextlib import contextmanager
+import gzip
+import hashlib
+import hmac
+import json
+import ipaddress
+from datetime import date
+import os
+from pathlib import Path
+import pwd
+import re
+import secrets
+import select
+import signal
+import shutil
+import sqlite3
+import stat
+import subprocess
+import socket
+import sys
+import tempfile
+import time
+from urllib.parse import urlsplit
+
+if os.name == 'posix':
+    import fcntl
+
+
+HESTIA = Path('/usr/local/hestia')
+STATE = Path('/var/lib/reseller-for-hestia')
+ACTIVE = Path('/opt/reseller-for-hestia')
+PMA_SSO = Path('/usr/share/phpmyadmin/hestia-sso.php')
+USER = re.compile(r'^[A-Za-z](?:[A-Za-z0-9_-]{0,28}[A-Za-z0-9])?$')
+PACKAGE = re.compile(r'^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,62}[A-Za-z0-9])?$')
+DOMAIN = re.compile(r'^(?=.{4,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$')
+LOCAL = re.compile(r'^[A-Za-z0-9](?:[A-Za-z0-9._+-]{0,62}[A-Za-z0-9])?$')
+DBNAME = re.compile(r'^[A-Za-z0-9_]{1,63}$')
+FTP_SUFFIX = re.compile(r'^[a-z][a-z0-9_-]{0,15}$')
+SMTP_HOST = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,64}[A-Za-z0-9]$')
+SMTP_USER = re.compile(r'^(?:[A-Za-z0-9._-]+|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,63}|[A-Za-z0-9._%+-]+[/\\][A-Za-z0-9._%+-]+)$')
+DNS_RECORD_TYPES = ('A', 'AAAA', 'CAA', 'CNAME', 'DNSKEY', 'DS', 'IPSECKEY',
+                    'KEY', 'MX', 'NS', 'PTR', 'SPF', 'SRV', 'TLSA', 'TXT')
+ARCHIVE_ACTIONS = ('fs-archive-create', 'fs-archive-extract')
+ARCHIVE_ID = re.compile(r'^[a-f0-9]{32}$')
+RESOURCE_FIELDS = {
+    'web': ('IP', 'BACKEND', 'SSL', 'SUSPENDED', 'ALIAS', 'REDIRECT', 'REDIRECT_CODE',
+            'STATS', 'FTP_USER', 'LETSENCRYPT'),
+    'web-domain': ('IP', 'DOCUMENT_ROOT', 'TPL', 'BACKEND', 'ALIAS', 'STATS', 'STATS_USER', 'SSL',
+                   'SSL_FORCE', 'SSL_HSTS', 'LETSENCRYPT', 'FTP_USER', 'FTP_PATH',
+                   'REDIRECT', 'REDIRECT_CODE', 'PROXY', 'PROXY_EXT', 'FASTCGI_CACHE',
+                   'FASTCGI_DURATION',
+                   'CUSTOM_DOCROOT',
+                   'SUSPENDED'),
+    'dns': ('IP', 'RECORDS', 'SUSPENDED'),
+    'dns-domain': ('IP', 'TPL', 'TTL', 'EXP', 'SOA', 'SERIAL', 'DNSSEC', 'RECORDS', 'SUSPENDED'),
+    'dns-records': ('RECORD', 'TYPE', 'VALUE', 'PRIORITY', 'SUSPENDED'),
+    'mail': ('ACCOUNTS', 'SUSPENDED'),
+    'mail-domain': ('ANTIVIRUS', 'ANTISPAM', 'DKIM', 'DKIM_SELECTOR', 'CATCHALL',
+                    'ACCOUNTS', 'RATE_LIMIT', 'REJECT', 'U_DISK', 'SSL', 'LETSENCRYPT',
+                    'WEBMAIL', 'WEBMAIL_ALIAS', 'U_SMTP_RELAY', 'U_SMTP_RELAY_HOST',
+                    'U_SMTP_RELAY_PORT', 'U_SMTP_RELAY_USERNAME', 'SUSPENDED'),
+    'mail-accounts': ('QUOTA', 'SUSPENDED', 'ALIAS', 'FWD', 'FWD_ONLY', 'AUTOREPLY'),
+    'db': ('TYPE', 'DBUSER', 'SUSPENDED'),
+    'backup': ('TYPE', 'SIZE', 'DATE', 'WEB', 'DNS', 'MAIL', 'DB', 'CRON'),
+}
+CUSTOMER_FEEDS = {
+    'stats': ('v-list-user-stats', ('TIME', 'PACKAGE', 'IP_OWNED', 'DISK_QUOTA',
+              'U_DISK', 'U_DISK_DIRS', 'U_DISK_WEB', 'U_DISK_MAIL', 'U_DISK_DB',
+              'BANDWIDTH', 'U_BANDWIDTH', 'U_WEB_DOMAINS', 'U_WEB_SSL',
+              'U_WEB_ALIASES', 'U_DNS_DOMAINS', 'U_DNS_RECORDS', 'U_MAIL_DOMAINS',
+              'U_MAIL_DKIM', 'U_MAIL_ACCOUNTS', 'U_DATABASES', 'U_CRON_JOBS',
+              'U_BACKUPS')),
+    'history': ('v-list-user-log', ('DATE', 'TIME', 'LEVEL', 'CATEGORY', 'MESSAGE')),
+    'logins': ('v-list-user-auth-log', ('DATE', 'TIME', 'IP', 'ACTION', 'STATUS',
+               'USER_AGENT', 'ACTIVE')),
+    'notifications': ('v-list-user-notifications', ('TOPIC', 'NOTICE', 'TYPE',
+                      'ACK', 'PRIORITY', 'TIME', 'DATE')),
+}
+CONF_LINE = re.compile(r"^([A-Z_]+)='([^']*)'$", re.M)
+
+
+class Refused(Exception):
+    pass
+
+
+def identifier(value, pattern, label):
+    if not isinstance(value, str) or not pattern.fullmatch(value):
+        raise Refused(f'Invalid {label}.')
+    return value
+
+
+def download_range(value, size):
+    if value is None:
+        return 0, size
+    if not isinstance(value, str) or len(value) > 80:
+        raise Refused('Invalid download range.')
+    match = re.fullmatch(r'bytes=([0-9]*)-([0-9]*)', value)
+    if match is None or (not match[1] and not match[2]) or size == 0:
+        raise Refused('Invalid download range.')
+    if match[1]:
+        start = int(match[1])
+        end = min(int(match[2]), size - 1) if match[2] else size - 1
+        if start >= size or end < start:
+            raise Refused('Invalid download range.')
+    else:
+        suffix = int(match[2])
+        if suffix == 0:
+            raise Refused('Invalid download range.')
+        start = max(0, size - suffix)
+        end = size - 1
+    return start, end - start + 1
+
+
+def file_path(value):
+    if not isinstance(value, str) or not value or len(value.encode('utf-8')) > 4096 or value.startswith('/'):
+        raise Refused('Invalid file path.')
+    parts = value.split('/')
+    if any(part in ('', '.', '..') or len(part.encode('utf-8')) > 255 or
+           any(ord(char) < 32 or ord(char) == 127 for char in part) for part in parts):
+        raise Refused('Invalid file path.')
+    return value
+
+
+@contextmanager
+def runtime_lock():
+    fd = os.open(STATE / '.operation-lock', os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_nlink != 1:
+            raise Refused('Addon operation lock is unavailable.')
+        fcntl.flock(fd, fcntl.LOCK_SH)
+        marker = STATE / '.addon-owner'
+        if (marker.is_symlink() or not marker.is_file() or
+            marker.read_text(encoding='ascii').strip() != 'reseller-for-hestia' or
+            not ACTIVE.is_symlink()):
+            raise Refused('Addon is no longer installed.')
+        yield fd
+    finally:
+        os.close(fd)
+
+
+class Service:
+    def __init__(self, hestia=HESTIA, state=STATE, runner=None, identity=None):
+        self.hestia = Path(hestia)
+        self.state = Path(state)
+        self.runner = runner or self._run
+        self.identity = identity or self._identity
+        self.db = None
+        self.runtime_lock_fd = None
+        self.customer_change_lock_fd = None
+
+    def _run(self, *args):
+        multi_step_command = args[0] in (
+            'v-change-web-domain-ip', 'v-change-dns-domain-ip', 'v-rebuild-mail-domain',
+            'v-delete-mail-domain-dkim', 'v-add-mail-domain-dkim')
+        inherited_lock = (self.runtime_lock_fd,) if (multi_step_command and
+                                                       self.runtime_lock_fd is not None) else ()
+        if multi_step_command and self.customer_change_lock_fd is not None:
+            inherited_lock += (self.customer_change_lock_fd,)
+        result = subprocess.run(
+            [str(self.hestia / 'bin' / args[0]), *args[1:]],
+            capture_output=True, text=True, timeout=180, check=False, pass_fds=inherited_lock,
+        )
+        if result.returncode:
+            raise Refused('Hestia refused the operation. Check its action log.')
+        return result.stdout
+
+    def _identity(self, username):
+        path = self.hestia / 'data/users' / username / 'user.conf'
+        if path.is_symlink() or not path.is_file():
+            raise Refused('Hestia account is unavailable.')
+        fields = dict(CONF_LINE.findall(path.read_text(encoding='utf-8')))
+        if not fields.get('DATE') or not fields.get('TIME') or fields.get('ROLE') not in ('user', 'admin'):
+            raise Refused('Hestia account metadata is incomplete.')
+        try:
+            system_user = pwd.getpwnam(username)
+        except KeyError as exc:
+            raise Refused('System account is unavailable.') from exc
+        home = Path(system_user.pw_dir)
+        if home.is_symlink() or not home.is_dir():
+            raise Refused('Account home is unavailable.')
+        home_stat = home.stat()
+        # Hestia normally keeps the top-level home owned by root; hosted
+        # content beneath it belongs to the account user.
+        if home_stat.st_uid not in (0, system_user.pw_uid):
+            raise Refused('Account home owner is unexpected.')
+        return f"{system_user.pw_uid}:{home_stat.st_dev}:{home_stat.st_ino}:{fields['DATE']}:{fields['TIME']}", fields
+
+    def connect(self):
+        if self.state.is_symlink():
+            raise Refused('Invalid addon state directory.')
+        self.state.mkdir(mode=0o700, parents=True, exist_ok=True)
+        os.chmod(self.state, 0o700)
+        path = self.state / 'state.sqlite3'
+        if path.is_symlink():
+            raise Refused('Invalid addon database.')
+        self.db = sqlite3.connect(path, timeout=30, isolation_level=None)
+        self.db.row_factory = sqlite3.Row
+        self.db.execute('PRAGMA foreign_keys=ON')
+        self.db.executescript('''
+            CREATE TABLE IF NOT EXISTS resellers (
+                username TEXT PRIMARY KEY,
+                identity TEXT NOT NULL,
+                allowed_packages TEXT NOT NULL,
+                max_users INTEGER NOT NULL CHECK(max_users > 0)
+            );
+            CREATE TABLE IF NOT EXISTS customers (
+                username TEXT PRIMARY KEY,
+                reseller TEXT NOT NULL REFERENCES resellers(username),
+                identity TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS operations (
+                username TEXT PRIMARY KEY,
+                kind TEXT NOT NULL CHECK(kind IN ('create-reseller', 'create-customer', 'delete-customer')),
+                reseller TEXT NOT NULL,
+                payload TEXT NOT NULL,
+                created_at INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS web_ip_changes (
+                customer TEXT PRIMARY KEY,
+                reseller TEXT NOT NULL,
+                identity TEXT NOT NULL,
+                domain TEXT NOT NULL,
+                source TEXT NOT NULL,
+                target TEXT NOT NULL,
+                public TEXT NOT NULL,
+                aliases TEXT NOT NULL,
+                zones TEXT NOT NULL,
+                mail INTEGER NOT NULL CHECK(mail IN (0, 1)),
+                status TEXT NOT NULL CHECK(status IN ('running', 'failed')),
+                created_at INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS mail_dkim_changes (
+                customer TEXT PRIMARY KEY,
+                reseller TEXT NOT NULL,
+                identity TEXT NOT NULL,
+                domain TEXT NOT NULL,
+                source TEXT NOT NULL,
+                target TEXT NOT NULL,
+                local_dns INTEGER NOT NULL CHECK(local_dns IN (0, 1)),
+                status TEXT NOT NULL CHECK(status IN ('running', 'failed')),
+                created_at INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS uploads (
+                id TEXT PRIMARY KEY,
+                reseller TEXT NOT NULL,
+                customer TEXT NOT NULL,
+                identity TEXT NOT NULL,
+                path TEXT NOT NULL,
+                size INTEGER NOT NULL,
+                received INTEGER NOT NULL DEFAULT 0,
+                created_at INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS archive_jobs (
+                id TEXT PRIMARY KEY,
+                reseller TEXT NOT NULL,
+                customer TEXT NOT NULL,
+                identity TEXT NOT NULL,
+                action TEXT NOT NULL CHECK(action IN ('fs-archive-create', 'fs-archive-extract')),
+                path TEXT NOT NULL,
+                destination TEXT NOT NULL,
+                status TEXT NOT NULL CHECK(status IN ('queued', 'running', 'done', 'failed')),
+                message TEXT NOT NULL DEFAULT '',
+                pid INTEGER,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS database_export_jobs (
+                id TEXT PRIMARY KEY,
+                reseller TEXT NOT NULL,
+                customer TEXT NOT NULL,
+                identity TEXT NOT NULL,
+                database_name TEXT NOT NULL,
+                db_type TEXT NOT NULL,
+                status TEXT NOT NULL CHECK(status IN ('queued', 'running', 'done', 'failed')),
+                message TEXT NOT NULL DEFAULT '',
+                pid INTEGER,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL,
+                backup_folder TEXT NOT NULL DEFAULT ''
+            );
+            CREATE TABLE IF NOT EXISTS terminal_sessions (
+                id TEXT PRIMARY KEY,
+                reseller TEXT NOT NULL,
+                customer TEXT NOT NULL UNIQUE,
+                identity TEXT NOT NULL,
+                pid INTEGER NOT NULL,
+                created_at INTEGER NOT NULL
+            );
+        ''')
+        export_columns = {row['name'] for row in self.db.execute('PRAGMA table_info(database_export_jobs)')}
+        if 'backup_folder' not in export_columns:
+            self.db.execute("ALTER TABLE database_export_jobs ADD COLUMN backup_folder TEXT NOT NULL DEFAULT ''")
+        os.chmod(path, 0o600)
+
+    def account(self, username, role=None):
+        username = identifier(username, USER, 'username')
+        identity, fields = self.identity(username)
+        if role and fields['ROLE'] != role:
+            raise Refused('Unexpected Hestia account role.')
+        return identity, fields
+
+    def actor(self, username):
+        identity, fields = self.account(username)
+        if fields['ROLE'] == 'admin':
+            return 'admin', None
+        if fields.get('SUSPENDED') == 'yes':
+            raise Refused('Reseller account is suspended.')
+        record = self.db.execute('SELECT * FROM resellers WHERE username=?', (username,)).fetchone()
+        if not record or record['identity'] != identity:
+            raise Refused('Reseller access is unavailable.')
+        return 'reseller', record
+
+    def package(self, name):
+        name = identifier(name, PACKAGE, 'package')
+        path = self.hestia / 'data/packages' / (name + '.pkg')
+        if path.is_symlink() or not path.is_file():
+            raise Refused('Package does not exist in Hestia.')
+        return name
+
+    def packages(self):
+        folder = self.hestia / 'data/packages'
+        return sorted(p.stem for p in folder.glob('*.pkg') if PACKAGE.fullmatch(p.stem) and not p.is_symlink())
+
+    def services(self):
+        path = self.hestia / 'conf/hestia.conf'
+        fields = dict(CONF_LINE.findall(path.read_text(encoding='utf-8'))) if path.is_file() else {}
+        return {name: bool(fields.get(key)) for name, key in (
+            ('web', 'WEB_SYSTEM'), ('proxy', 'PROXY_SYSTEM'), ('dns', 'DNS_SYSTEM'), ('mail', 'MAIL_SYSTEM'),
+            ('db', 'DB_SYSTEM'), ('cron', 'CRON_SYSTEM'), ('backup', 'BACKUP_SYSTEM'))}
+
+    def reseller(self, username):
+        username = identifier(username, USER, 'reseller')
+        record = self.db.execute('SELECT * FROM resellers WHERE username=?', (username,)).fetchone()
+        if not record:
+            raise Refused('Reseller does not exist.')
+        identity, _ = self.account(username, 'user')
+        if identity != record['identity']:
+            raise Refused('Reseller account identity changed.')
+        return record
+
+    def customer(self, username, reseller):
+        username = identifier(username, USER, 'customer')
+        row = self.db.execute('SELECT * FROM customers WHERE username=? AND reseller=?', (username, reseller)).fetchone()
+        if not row:
+            raise Refused('Customer does not belong to this reseller.')
+        pending = self._pending(username)
+        if pending and pending['kind'] == 'delete-customer':
+            raise Refused('Customer deletion needs administrator review.')
+        if self.db.execute('SELECT 1 FROM web_ip_changes WHERE customer=?',
+                           (username,)).fetchone():
+            raise Refused('WEB IP change needs recovery before using this customer.')
+        if self.db.execute('SELECT 1 FROM mail_dkim_changes WHERE customer=?',
+                           (username,)).fetchone():
+            raise Refused('DKIM selector change needs recovery before using this customer.')
+        identity, fields = self.account(username, 'user')
+        if identity != row['identity']:
+            raise Refused('Customer account identity changed.')
+        return fields
+
+    def _terminal_folder(self):
+        folder = self.state / 'terminals'
+        if folder.is_symlink():
+            raise Refused('Terminal state directory is unavailable.')
+        folder.mkdir(mode=0o700, exist_ok=True)
+        info = folder.stat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or stat.S_IMODE(info.st_mode) != 0o700:
+            raise Refused('Terminal state directory is unavailable.')
+        return folder
+
+    def _terminal_path(self, terminal_id):
+        return self._terminal_folder() / (identifier(terminal_id, ARCHIVE_ID, 'terminal session') + '.sock')
+
+    def _terminal_alive(self, row):
+        pid = row['pid']
+        if type(pid) is not int or pid <= 0:
+            return False
+        try:
+            expected_uid = int(row['identity'].split(':', 1)[0])
+            process = Path('/proc') / str(pid)
+            return (process.stat().st_uid == expected_uid and
+                    b'terminal_worker.py\x00' + row['id'].encode('ascii') + b'\x00' in
+                    (process / 'cmdline').read_bytes())
+        except (OSError, ValueError, KeyError):
+            return False
+
+    def _terminal_request(self, row, payload):
+        path = self._terminal_path(row['id'])
+        try:
+            info = path.lstat()
+        except FileNotFoundError as exc:
+            raise Refused('Terminal session is unavailable.') from exc
+        if not stat.S_ISSOCK(info.st_mode) or info.st_uid != 0 or info.st_nlink != 1:
+            raise Refused('Terminal socket needs administrator review.')
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
+            peer.settimeout(3)
+            try:
+                peer.connect(str(path))
+                peer.sendall(json.dumps(payload, separators=(',', ':')).encode('utf-8') + b'\n')
+                answer = bytearray()
+                while len(answer) <= 65536 and not answer.endswith(b'\n'):
+                    chunk = peer.recv(8192)
+                    if not chunk:
+                        break
+                    answer.extend(chunk)
+            except (OSError, socket.timeout) as exc:
+                raise Refused('Terminal worker is unavailable.') from exc
+        if len(answer) > 65536 or not answer.endswith(b'\n'):
+            raise Refused('Terminal worker response is invalid.')
+        try:
+            result = json.loads(answer)
+        except (UnicodeError, ValueError) as exc:
+            raise Refused('Terminal worker response is invalid.') from exc
+        if not isinstance(result, dict) or result.get('ok') is not True:
+            raise Refused('Terminal worker refused the request.')
+        return result
+
+    def _terminal_remove(self, row):
+        path = self._terminal_path(row['id'])
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            pass
+        else:
+            if not stat.S_ISSOCK(info.st_mode) or info.st_uid != 0 or info.st_nlink != 1:
+                raise Refused('Terminal socket needs administrator review.')
+            path.unlink()
+        self.db.execute('DELETE FROM terminal_sessions WHERE id=?', (row['id'],))
+
+    def _terminal_close(self, row):
+        if self._terminal_alive(row):
+            try:
+                self._terminal_request(row, {'action': 'close'})
+            except Refused:
+                os.kill(row['pid'], signal.SIGTERM)
+            for _ in range(40):
+                if not self._terminal_alive(row):
+                    break
+                time.sleep(.05)
+            if self._terminal_alive(row):
+                raise Refused('Terminal worker is still running; retry after it exits.')
+        self._terminal_remove(row)
+
+    def _terminal_reconcile(self):
+        for row in self.db.execute('SELECT * FROM terminal_sessions').fetchall():
+            if not self._terminal_alive(row):
+                self._terminal_remove(row)
+
+    def _terminal_close_customer(self, username):
+        for row in self.db.execute('SELECT * FROM terminal_sessions WHERE customer=?',
+                                   (username,)).fetchall():
+            self._terminal_close(row)
+
+    def _terminal_policy(self, username, fields, *, check_catalog=False):
+        if fields.get('SUSPENDED') == 'yes':
+            raise Refused('Suspended customer cannot use Web Terminal.')
+        config_path = self.hestia / 'conf/hestia.conf'
+        if config_path.is_symlink() or not config_path.is_file():
+            raise Refused('Hestia Web Terminal configuration is unavailable.')
+        config = dict(CONF_LINE.findall(config_path.read_text(encoding='utf-8')))
+        if config.get('WEB_TERMINAL') != 'true':
+            raise Refused('Hestia Web Terminal is disabled by the administrator.')
+        try:
+            account = pwd.getpwnam(username)
+        except KeyError as exc:
+            raise Refused('Customer system account is unavailable.') from exc
+        shell = account.pw_shell
+        if (fields.get('SHELL') == 'nologin' or not isinstance(shell, str) or
+            not shell.startswith('/') or shell.endswith('/nologin') or
+            not os.access(shell, os.X_OK)):
+            raise Refused('Customer has no available login shell.')
+        if check_catalog and Path(shell).name not in self._options_cli('v-list-sys-shells'):
+            raise Refused('Customer shell is not in Hestia allowed shells.')
+        return account
+
+    def _terminal_start(self, actor, username, fields):
+        # Serialize starts across independent panel requests. The worker must
+        # never be left running after a competing request wins the same slot.
+        self.db.execute('BEGIN IMMEDIATE')
+        try:
+            result = self._terminal_start_locked(actor, username, fields)
+            self.db.execute('COMMIT')
+            return result
+        except Exception:
+            self.db.execute('ROLLBACK')
+            raise
+
+    def _terminal_start_locked(self, actor, username, fields):
+        account = self._terminal_policy(username, fields, check_catalog=True)
+        self._terminal_reconcile()
+        active = self.db.execute('SELECT * FROM terminal_sessions WHERE reseller=? AND customer=?',
+                                 (actor, username)).fetchone()
+        if active:
+            return dict(customer=username, available=True, terminal_id=active['id'])
+        count = self.db.execute('SELECT COUNT(*) FROM terminal_sessions').fetchone()[0]
+        if count >= 4:
+            raise Refused('Terminal workers are busy. Close another session first.')
+        _, account, home_fd = self._file_context(actor, dict(customer=username))
+        terminal_id = secrets.token_hex(16)
+        path = self._terminal_path(terminal_id)
+        listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        process = None
+        try:
+            listener.bind(str(path))
+            os.chmod(path, 0o600)
+            listener.listen(4)
+
+            def drop_privileges():
+                os.fchdir(home_fd)
+                os.initgroups(username, account.pw_gid)
+                os.setgid(account.pw_gid)
+                os.setuid(account.pw_uid)
+                os.close(home_fd)
+
+            passed = [listener.fileno(), home_fd]
+            if self.runtime_lock_fd is not None:
+                passed.append(self.runtime_lock_fd)
+            process = subprocess.Popen(['/usr/bin/python3', '-I',
+                                        str(ACTIVE / 'src/terminal_worker.py'),
+                                        terminal_id, str(listener.fileno()), username,
+                                        account.pw_shell, account.pw_dir],
+                                       stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                       stderr=subprocess.DEVNULL, start_new_session=True,
+                                       close_fds=True, pass_fds=tuple(passed),
+                                       preexec_fn=drop_privileges)
+            ready, _, _ = select.select([process.stdout], [], [], 10)
+            if not ready or process.stdout.readline() != b'READY\n' or process.poll() is not None:
+                raise Refused('Customer terminal did not start.')
+            self.customer(username, actor)
+            identity = self.db.execute('SELECT identity FROM customers WHERE username=? AND reseller=?',
+                                       (username, actor)).fetchone()['identity']
+            self.db.execute('INSERT INTO terminal_sessions VALUES (?,?,?,?,?,?)',
+                            (terminal_id, actor, username, identity, process.pid, int(time.time())))
+            return dict(customer=username, available=True, terminal_id=terminal_id)
+        except Exception:
+            if process is not None and process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait(timeout=3)
+            path.unlink(missing_ok=True)
+            raise
+        finally:
+            if process is not None and process.stdout is not None:
+                process.stdout.close()
+            listener.close()
+            os.close(home_fd)
+
+    def terminal(self, actor, request):
+        action = request.get('action')
+        username = identifier(request.get('customer'), USER, 'customer')
+        self._terminal_reconcile()
+        row = None
+        if action in ('terminal-status', 'terminal-open'):
+            row = self.db.execute('SELECT * FROM terminal_sessions WHERE reseller=? AND customer=?',
+                                  (actor, username)).fetchone()
+        else:
+            terminal_id = identifier(request.get('terminal_id'), ARCHIVE_ID, 'terminal session')
+            row = self.db.execute('SELECT * FROM terminal_sessions WHERE id=? AND reseller=? AND customer=?',
+                                  (terminal_id, actor, username)).fetchone()
+            if not row:
+                raise Refused('Terminal session does not belong to this customer.')
+        try:
+            fields = self.customer(username, actor)
+            self._terminal_policy(username, fields)
+        except Refused:
+            if row is not None:
+                self._terminal_close(row)
+            raise
+        if action == 'terminal-status':
+            return dict(customer=username, available=True,
+                        terminal_id=row['id'] if row else '')
+        if action == 'terminal-open':
+            return self._terminal_start(actor, username, fields)
+        if action == 'terminal-close':
+            self._terminal_close(row)
+            return dict(customer=username, closed=True)
+        if action == 'terminal-read':
+            cursor = request.get('cursor')
+            if type(cursor) is not int or cursor < 0 or cursor > 10**12:
+                raise Refused('Invalid terminal cursor.')
+            result = self._terminal_request(row, dict(action='read', cursor=cursor))
+            return dict(customer=username, terminal_id=row['id'], output=result['output'],
+                        cursor=result['cursor'], lost=result['lost'], done=result['done'])
+        if action == 'terminal-write':
+            data = request.get('data')
+            if not isinstance(data, str) or len(data.encode('utf-8')) > 4096:
+                raise Refused('Invalid terminal input.')
+            self._terminal_request(row, dict(action='write', data=data))
+            return dict(customer=username, terminal_id=row['id'])
+        if action == 'terminal-resize':
+            rows, cols = request.get('rows'), request.get('cols')
+            if (type(rows) is not int or type(cols) is not int or
+                not 10 <= rows <= 200 or not 20 <= cols <= 300):
+                raise Refused('Invalid terminal size.')
+            self._terminal_request(row, dict(action='resize', rows=rows, cols=cols))
+            return dict(customer=username, terminal_id=row['id'])
+        raise Refused('Unknown terminal action.')
+
+    def stale_customer_status(self, row):
+        """Classify an addon link without granting access to the native account."""
+        try:
+            identity, fields = self.account(row['username'])
+        except Refused:
+            return 'missing' if not self._native_present(row['username']) else 'needs_review'
+        if fields['ROLE'] != 'user':
+            return 'needs_review'
+        return 'replaced' if identity != row['identity'] else 'active'
+
+    def detach_stale_customer(self, request):
+        """Remove an obsolete ownership link; never alter a native Hestia user."""
+        username = identifier(request.get('customer'), USER, 'customer')
+        self._confirm(request, username)
+        self.db.execute('BEGIN IMMEDIATE')
+        try:
+            row = self.db.execute('SELECT * FROM customers WHERE username=?', (username,)).fetchone()
+            if not row:
+                raise Refused('Customer link does not exist.')
+            status = self.stale_customer_status(row)
+            if status not in ('missing', 'replaced'):
+                raise Refused('Customer link needs administrator review or is still active.')
+            if (self._pending(username) or
+                self.db.execute('SELECT 1 FROM web_ip_changes WHERE customer=?', (username,)).fetchone() or
+                self.db.execute('SELECT 1 FROM mail_dkim_changes WHERE customer=?', (username,)).fetchone() or
+                self.db.execute('SELECT 1 FROM archive_jobs WHERE customer=?', (username,)).fetchone() or
+                self.db.execute('SELECT 1 FROM database_export_jobs WHERE customer=?', (username,)).fetchone()):
+                raise Refused('Customer has pending operations or job files that need administrator review.')
+            self._terminal_close_customer(username)
+            self.db.execute('DELETE FROM customers WHERE username=? AND identity=?',
+                            (username, row['identity']))
+            self.db.execute('COMMIT')
+            return dict(customer=username, native_account_retained=True)
+        except Exception:
+            self.db.execute('ROLLBACK')
+            raise
+
+    def allowed(self, value):
+        if not isinstance(value, list) or not value or len(value) > 100:
+            raise Refused('Select at least one hosting package.')
+        names = sorted(set(self.package(item) for item in value))
+        return names
+
+    def cron_schedule(self, request):
+        fields = []
+        for key in ('minute', 'hour', 'day', 'month', 'weekday'):
+            value = request.get(key)
+            if not isinstance(value, str) or not (1 <= len(value) <= 64) or not re.fullmatch(r'[0-9*,/\-]+', value):
+                raise Refused('Invalid cron schedule.')
+            fields.append(value)
+        command = request.get('command')
+        if not isinstance(command, str) or not (1 <= len(command) <= 2048) or any(ord(char) < 32 for char in command):
+            raise Refused('Invalid cron command.')
+        return [*fields, command]
+
+    def cron_job(self, request):
+        return identifier(request.get('job'), re.compile(r'^[1-9][0-9]{0,8}$'), 'cron job')
+
+    def _secret(self, password, minimum=12):
+        if (not isinstance(password, str) or not (minimum <= len(password) <= 256)
+                or any(ord(char) < 32 for char in password)):
+            raise Refused('Password length or characters are invalid.')
+        # Hestia 1.10.10 accepts only its own temporary secret filename shapes.
+        path = '/tmp/hst_' + secrets.token_hex(12)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        try:
+            with os.fdopen(fd, 'w', encoding='utf-8') as stream:
+                stream.write(password + '\n')
+            return path
+        except Exception:
+            os.unlink(path)
+            raise
+
+    def _new_user_input(self, username, password, email, package, name):
+        username = identifier(username, USER, 'username')
+        package = self.package(package)
+        self._password({'password': password})
+        if not isinstance(email, str) or len(email) > 254 or not re.fullmatch(r'[^\s@]+@[^\s@]+\.[^\s@]+', email):
+            raise Refused('Invalid email address.')
+        if not isinstance(name, str) or not (1 <= len(name) <= 100) or any(ord(c) < 32 for c in name):
+            raise Refused('Invalid display name.')
+        if (self.hestia / 'data/users' / username).exists() or (self.hestia / 'data/users' / username).is_symlink():
+            raise Refused('Hestia account already exists.')
+        return dict(username=username, email=email, package=package, name=name)
+
+    def _new_user(self, username, password, email, package, name):
+        fields = self._new_user_input(username, password, email, package, name)
+        secret = self._secret(password)
+        try:
+            self.runner('v-add-user', username, secret, fields['email'], fields['package'], fields['name'])
+        finally:
+            Path(secret).unlink(missing_ok=True)
+        return self.account(username, 'user')[0]
+
+    def _pending(self, username):
+        return self.db.execute('SELECT * FROM operations WHERE username=?', (username,)).fetchone()
+
+    def _native_present(self, username):
+        path = self.hestia / 'data/users' / username
+        if path.exists() or path.is_symlink():
+            return True
+        try:
+            pwd.getpwnam(username)
+        except KeyError:
+            return False
+        return True
+
+    def _reserve_creation(self, kind, username, reseller, payload):
+        if self._pending(username):
+            raise Refused('Account creation already needs administrator review.')
+        if self.db.execute('SELECT 1 FROM customers WHERE username=? UNION SELECT 1 FROM resellers WHERE username=?',
+                           (username, username)).fetchone():
+            raise Refused('Account already belongs to this addon.')
+        self.db.execute('INSERT INTO operations VALUES (?,?,?,?,?)',
+                        (username, kind, reseller, json.dumps(payload), int(time.time())))
+
+    def _created_account(self, username, payload):
+        identity, fields = self.account(username, 'user')
+        if any(fields.get(key) != payload[value] for key, value in
+               (('CONTACT', 'email'), ('NAME', 'name'), ('PACKAGE', 'package'))):
+            raise Refused('Hestia account does not match the creation reservation.')
+        return identity
+
+    def _finish_creation(self, kind, username, reseller, identity, payload):
+        self.db.execute('BEGIN IMMEDIATE')
+        try:
+            pending = self._pending(username)
+            if (not pending or pending['kind'] != kind or pending['reseller'] != reseller
+                    or json.loads(pending['payload']) != payload):
+                raise Refused('Creation reservation changed.')
+            if self._created_account(username, payload) != identity:
+                raise Refused('Hestia account identity changed during creation.')
+            if kind == 'create-customer':
+                owner = self.reseller(reseller)
+                if payload['package'] not in json.loads(owner['allowed_packages']):
+                    raise Refused('Package approval changed during creation.')
+                self.db.execute('INSERT INTO customers VALUES (?,?,?)', (username, reseller, identity))
+            else:
+                self.db.execute('INSERT INTO resellers VALUES (?,?,?,?)',
+                                (username, identity, json.dumps(payload['allowed_packages']),
+                                 payload['max_users']))
+            self.db.execute('DELETE FROM operations WHERE username=?', (username,))
+            self.db.execute('COMMIT')
+        except Exception:
+            self.db.execute('ROLLBACK')
+            raise
+
+    def _create_reseller(self, request, username, allowed, max_users):
+        fields = self._new_user_input(username, request.get('password'), request.get('email'),
+                                      request.get('panel_package'), request.get('name'))
+        payload = dict(fields, allowed_packages=allowed, max_users=max_users)
+        self.db.execute('BEGIN IMMEDIATE')
+        try:
+            self._reserve_creation('create-reseller', username, '', payload)
+            self.db.execute('COMMIT')
+        except Exception:
+            self.db.execute('ROLLBACK')
+            raise
+        try:
+            identity = self._new_user(username, request.get('password'), fields['email'],
+                                      fields['package'], fields['name'])
+            self._finish_creation('create-reseller', username, '', identity, payload)
+        except Exception as exc:
+            raise Refused('Reseller creation needs administrator review before retrying this username.') from exc
+
+    def _create_customer(self, actor, request):
+        username = identifier(request.get('customer'), USER, 'customer')
+        fields = self._new_user_input(username, request.get('password'), request.get('email'),
+                                      request.get('package'), request.get('name'))
+        self.db.execute('BEGIN IMMEDIATE')
+        try:
+            owner = self.reseller(actor)
+            allowed = json.loads(owner['allowed_packages'])
+            if fields['package'] not in allowed:
+                raise Refused('Package is not allowed for this reseller.')
+            count = self.db.execute('SELECT COUNT(*) FROM customers WHERE reseller=?', (actor,)).fetchone()[0]
+            pending = self.db.execute("SELECT COUNT(*) FROM operations WHERE kind='create-customer' AND reseller=?",
+                                      (actor,)).fetchone()[0]
+            if count + pending >= owner['max_users']:
+                raise Refused('Customer limit reached.')
+            self._reserve_creation('create-customer', username, actor, fields)
+            self.db.execute('COMMIT')
+        except Exception:
+            self.db.execute('ROLLBACK')
+            raise
+        try:
+            identity = self._new_user(username, request.get('password'), fields['email'],
+                                      fields['package'], fields['name'])
+            self._finish_creation('create-customer', username, actor, identity, fields)
+        except Exception as exc:
+            raise Refused('Customer creation needs administrator review before retrying this username.') from exc
+        return dict(customer=username)
+
+    def _finish_deletion(self, username, reseller, identity):
+        self.db.execute('BEGIN IMMEDIATE')
+        try:
+            pending = self._pending(username)
+            row = self.db.execute('SELECT * FROM customers WHERE username=? AND reseller=?',
+                                  (username, reseller)).fetchone()
+            if not pending or pending['kind'] != 'delete-customer' or pending['reseller'] != reseller:
+                raise Refused('Deletion reservation changed.')
+            if not row or row['identity'] != identity or json.loads(pending['payload'])['identity'] != identity:
+                raise Refused('Customer identity changed during deletion.')
+            if self._native_present(username):
+                raise Refused('Native account is still present. Administrator review required.')
+            for job in self.db.execute('SELECT id FROM database_export_jobs WHERE customer=? AND reseller=?',
+                                       (username, reseller)).fetchall():
+                self._database_export_cleanup(job['id'])
+            self.db.execute('DELETE FROM customers WHERE username=? AND reseller=?', (username, reseller))
+            self.db.execute('DELETE FROM archive_jobs WHERE customer=? AND reseller=?', (username, reseller))
+            self.db.execute('DELETE FROM database_export_jobs WHERE customer=? AND reseller=?',
+                            (username, reseller))
+            self.db.execute('DELETE FROM operations WHERE username=?', (username,))
+            self.db.execute('COMMIT')
+        except Exception:
+            self.db.execute('ROLLBACK')
+            raise
+
+    def _delete_customer(self, actor, request):
+        username = identifier(request.get('customer'), USER, 'customer')
+        self._confirm(request, username)
+        self.db.execute('BEGIN IMMEDIATE')
+        try:
+            self.reseller(actor)
+            self.customer(username, actor)
+            self._archive_reconcile()
+            if self._archive_busy(username):
+                raise Refused('Wait for the customer archive job before deleting the account.')
+            self._database_export_reconcile()
+            if self._database_export_busy(username):
+                raise Refused('Wait for the database export before deleting the account.')
+            self._terminal_close_customer(username)
+            row = self.db.execute('SELECT identity FROM customers WHERE username=? AND reseller=?',
+                                  (username, actor)).fetchone()
+            payload = dict(identity=row['identity'])
+            self._reserve_deletion(username, actor, payload)
+            self.db.execute('COMMIT')
+        except Exception:
+            self.db.execute('ROLLBACK')
+            raise
+        try:
+            self.runner('v-delete-user', username)
+            self._finish_deletion(username, actor, payload['identity'])
+        except Exception as exc:
+            raise Refused('Customer deletion needs administrator review before another action.') from exc
+        return dict(customer=username)
+
+    def _reserve_deletion(self, username, reseller, payload):
+        if self._pending(username):
+            raise Refused('Account operation already needs administrator review.')
+        self.db.execute('INSERT INTO operations VALUES (?,?,?,?,?)',
+                        (username, 'delete-customer', reseller, json.dumps(payload), int(time.time())))
+
+    def _pending_view(self, reseller=None):
+        if reseller is None:
+            rows = self.db.execute('SELECT * FROM operations ORDER BY created_at, username')
+        else:
+            rows = self.db.execute('SELECT * FROM operations WHERE reseller=? ORDER BY created_at, username',
+                                   (reseller,))
+        operations = []
+        for row in rows:
+            payload = json.loads(row['payload'])
+            try:
+                identity, fields = self.account(row['username'], 'user')
+                if row['kind'] == 'delete-customer':
+                    native = 'matching' if identity == payload['identity'] else 'different'
+                else:
+                    native = 'matching' if all(fields.get(key) == payload[value] for key, value in
+                                               (('CONTACT', 'email'), ('NAME', 'name'), ('PACKAGE', 'package'))) else 'different'
+            except Refused:
+                native = 'present_unverified' if self._native_present(row['username']) else 'missing'
+            operations.append(dict(username=row['username'], kind=row['kind'],
+                                   reseller=row['reseller'], package=payload.get('package', ''),
+                                   email=payload.get('email', ''), native=native,
+                                   created_at=row['created_at']))
+        return operations
+
+    def _recover_creation(self, request):
+        username = identifier(request.get('username'), USER, 'username')
+        self._confirm(request, username)
+        mode = request.get('resolution')
+        pending = self._pending(username)
+        if not pending or pending['kind'] not in ('create-reseller', 'create-customer'):
+            raise Refused('Pending creation does not exist.')
+        if time.time() - pending['created_at'] < 240:
+            raise Refused('Wait for the Hestia creation command to finish before resolving it.')
+        payload = json.loads(pending['payload'])
+        if mode == 'link':
+            identity = self._created_account(username, payload)
+            self._finish_creation(pending['kind'], username, pending['reseller'], identity, payload)
+            return dict(username=username, resolution='linked')
+        if mode == 'clear':
+            if self._native_present(username):
+                raise Refused('Native or system account still exists. Remove it in Hestia or link it first.')
+            self.db.execute('BEGIN IMMEDIATE')
+            try:
+                current = self._pending(username)
+                if not current or dict(current) != dict(pending):
+                    raise Refused('Pending creation changed.')
+                if self._native_present(username):
+                    raise Refused('Native or system account appeared while clearing the reservation.')
+                self.db.execute('DELETE FROM operations WHERE username=?', (username,))
+                self.db.execute('COMMIT')
+            except Exception:
+                self.db.execute('ROLLBACK')
+                raise
+            return dict(username=username, resolution='cleared')
+        raise Refused('Unknown recovery operation.')
+
+    def _recover_deletion(self, request):
+        username = identifier(request.get('username'), USER, 'username')
+        self._confirm(request, username)
+        mode = request.get('resolution')
+        pending = self._pending(username)
+        if not pending or pending['kind'] != 'delete-customer':
+            raise Refused('Pending deletion does not exist.')
+        if time.time() - pending['created_at'] < 240:
+            raise Refused('Wait for the Hestia deletion command to finish before resolving it.')
+        identity = json.loads(pending['payload'])['identity']
+        if mode == 'finish':
+            self._finish_deletion(username, pending['reseller'], identity)
+            return dict(username=username, resolution='finished')
+        if mode == 'cancel':
+            current, _ = self.account(username, 'user')
+            if current != identity:
+                raise Refused('Native account identity changed. Administrator review required.')
+            self.db.execute('BEGIN IMMEDIATE')
+            try:
+                row = self.db.execute('SELECT identity FROM customers WHERE username=? AND reseller=?',
+                                      (username, pending['reseller'])).fetchone()
+                current = self._pending(username)
+                if not row or row['identity'] != identity or not current or dict(current) != dict(pending):
+                    raise Refused('Deletion reservation changed.')
+                if self.account(username, 'user')[0] != identity:
+                    raise Refused('Native account identity changed.')
+                self.db.execute('DELETE FROM operations WHERE username=?', (username,))
+                self.db.execute('COMMIT')
+            except Exception:
+                self.db.execute('ROLLBACK')
+                raise
+            return dict(username=username, resolution='cancelled')
+        raise Refused('Unknown recovery operation.')
+
+    def _json_cli(self, command, *args):
+        raw = self.runner(command, *args, 'json')
+        try:
+            data = json.loads(raw)
+        except (TypeError, ValueError) as exc:
+            raise Refused('Could not read Hestia resource data.') from exc
+        if not isinstance(data, dict):
+            raise Refused('Unexpected Hestia resource response.')
+        return data
+
+    def _customer_feed(self, username, kind):
+        command, fields = CUSTOMER_FEEDS[kind]
+        data = self._json_cli(command, username)
+        if len(data) > 400:
+            raise Refused('Customer activity response is too large.')
+        rows = {}
+        for key, item in data.items():
+            if (not isinstance(key, str) or not re.fullmatch(r'[A-Za-z0-9._:-]{1,64}', key)
+                    or not isinstance(item, dict)):
+                raise Refused('Invalid customer activity response.')
+            row = {}
+            for field in fields:
+                value = item.get(field, '')
+                if not isinstance(value, str) or len(value) > 8192:
+                    raise Refused('Invalid customer activity response.')
+                row[field] = value
+            rows[key] = row
+        return rows
+
+    def _options_cli(self, command, pattern=r'[a-z0-9-]{1,32}'):
+        try:
+            data = json.loads(self.runner(command, 'json'))
+        except (TypeError, ValueError) as exc:
+            raise Refused('Could not read Hestia account options.') from exc
+        if (not isinstance(data, list) or len(data) > 200 or
+                any(not isinstance(value, str) or not re.fullmatch(pattern, value)
+                    for value in data)):
+            raise Refused('Unexpected Hestia account options.')
+        return data
+
+    def _domain(self, value):
+        return identifier(value, DOMAIN, 'domain')
+
+    def _dkim_selector(self, value):
+        if (not isinstance(value, str) or len(value) > 63 or
+                not re.fullmatch(r'[a-z0-9]+(?:-[a-z0-9]+)*', value)):
+            raise Refused('Invalid DKIM selector. Use lowercase letters, digits and single internal hyphens.')
+        return value
+
+    def _check_dkim_record_available(self, username, domain, selector):
+        if not self.services()['dns']:
+            return False
+        zones = self._resource(username, 'dns')
+        if domain not in zones:
+            return False
+        if not isinstance(zones[domain], dict) or zones[domain].get('SUSPENDED') == 'yes':
+            raise Refused('Restore the related DNS zone before changing DKIM.')
+        records = self._json_cli('v-list-dns-records', username, domain)
+        name = selector + '._domainkey'
+        if any(isinstance(item, dict) and str(item.get('RECORD', '')).lower() == name
+               for item in records.values()):
+            raise Refused('The DKIM selector already has a DNS record in this zone.')
+        return True
+
+    def _dkim_selector_applied(self, username, domain, selector, local_dns):
+        item = self._mail_domain(username, domain)
+        if item.get('DKIM') != 'yes' or item.get('DKIM_SELECTOR') != selector:
+            return False
+        if not local_dns:
+            return True
+        records = self._json_cli('v-list-dns-records', username, domain)
+        matches = [row for row in records.values() if isinstance(row, dict) and
+                   str(row.get('RECORD', '')).lower() == selector + '._domainkey']
+        if len(matches) != 1 or matches[0].get('TYPE') != 'TXT':
+            return False
+        value = matches[0].get('VALUE')
+        match = re.search(r'\bp=([A-Za-z0-9+/=]+)', value) if isinstance(value, str) else None
+        return bool(match and match.group(1) == self._dkim_public_key(username, domain))
+
+    def _dkim_public_key(self, username, domain):
+        path = self.hestia / 'data/users' / username / 'mail' / (domain + '.pub')
+        try:
+            fd = os.open(path, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | os.O_CLOEXEC)
+            try:
+                info = os.fstat(fd)
+                if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or
+                        info.st_uid != 0 or not (200 <= info.st_size <= 8192)):
+                    raise Refused('DKIM public key needs administrator review.')
+                public = os.read(fd, 8193).decode('ascii')
+            finally:
+                os.close(fd)
+        except (OSError, UnicodeError) as exc:
+            raise Refused('DKIM public key needs administrator review.') from exc
+        key = ''.join(line.strip() for line in public.splitlines()
+                      if not line.startswith('-----'))
+        if not re.fullmatch(r'[A-Za-z0-9+/=]{200,6000}', key):
+            raise Refused('DKIM public key needs administrator review.')
+        return key
+
+    def _remove_partial_dkim_record(self, username, domain, selector, matches):
+        if len(matches) != 1:
+            raise Refused('Target DKIM DNS record needs administrator review.')
+        record_id, record = matches[0]
+        if not isinstance(record_id, str) or not re.fullmatch(r'[0-9]{1,10}', record_id):
+            raise Refused('Target DKIM DNS record needs administrator review.')
+        key = self._dkim_public_key(username, domain)
+        value = record.get('VALUE') if isinstance(record, dict) else None
+        match = re.search(r'\bp=([A-Za-z0-9+/=]+)', value) if isinstance(value, str) else None
+        if (not isinstance(record, dict) or record.get('TYPE') != 'TXT' or
+                not match or match.group(1) != key):
+            raise Refused('Target DKIM DNS record needs administrator review.')
+        self.runner('v-delete-dns-record', username, domain, record_id)
+
+    def _change_dkim_selector(self, actor, username, domain, request):
+        self._confirm(request, domain)
+        target = self._dkim_selector(request.get('selector'))
+        with self._customer_change_lock(username):
+            self.db.execute('BEGIN IMMEDIATE')
+            try:
+                owner = self.db.execute('SELECT reseller, identity FROM customers WHERE username=?',
+                                        (username,)).fetchone()
+                if (not owner or owner['reseller'] != actor or
+                        self.account(username, 'user')[0] != owner['identity'] or
+                        self.db.execute('SELECT 1 FROM web_ip_changes WHERE customer=?',
+                                        (username,)).fetchone() or
+                        self.db.execute('SELECT 1 FROM mail_dkim_changes WHERE customer=?',
+                                        (username,)).fetchone()):
+                    raise Refused('Customer access or DKIM operation changed.')
+                item = self._mail_domain(username, domain)
+                if item.get('DKIM') != 'yes':
+                    raise Refused('Enable DKIM before changing its selector.')
+                if item.get('SUSPENDED') == 'yes':
+                    raise Refused('Restore the MAIL domain before changing DKIM.')
+                source = self._dkim_selector(item.get('DKIM_SELECTOR') or 'mail')
+                if target == source:
+                    raise Refused('DKIM already uses this selector.')
+                local_dns = self._check_dkim_record_available(username, domain, target)
+                self.db.execute('INSERT INTO mail_dkim_changes VALUES (?,?,?,?,?,?,?,?,?)',
+                                (username, actor, owner['identity'], domain, source, target,
+                                 int(local_dns), 'running', int(time.time())))
+                self.db.execute('COMMIT')
+            except Exception:
+                self.db.execute('ROLLBACK')
+                raise
+            row = self.db.execute('SELECT * FROM mail_dkim_changes WHERE customer=?',
+                                  (username,)).fetchone()
+            self._finish_dkim_change(row)
+
+    def _apply_dkim_change(self, row):
+        username = identifier(row['customer'], USER, 'customer')
+        domain = self._domain(row['domain'])
+        source = self._dkim_selector(row['source'])
+        target = self._dkim_selector(row['target'])
+        if source == target or row['local_dns'] not in (0, 1):
+            raise Refused('Invalid saved DKIM operation.')
+        if self.account(username, 'user')[0] != row['identity']:
+            raise Refused('Customer identity changed during DKIM operation.')
+        item = self._mail_domain(username, domain)
+        if item.get('SUSPENDED') == 'yes':
+            raise Refused('Restore the MAIL domain before recovering DKIM.')
+        local_dns = bool(row['local_dns'])
+        if local_dns:
+            zones = self._resource(username, 'dns')
+            if domain not in zones or not isinstance(zones[domain], dict) or zones[domain].get('SUSPENDED') == 'yes':
+                raise Refused('Restore the related DNS zone before recovering DKIM.')
+        current = item.get('DKIM_SELECTOR') or 'mail'
+        if item.get('DKIM') == 'yes' and current == target:
+            if self._dkim_selector_applied(username, domain, target, local_dns):
+                return
+            if local_dns:
+                records = self._json_cli('v-list-dns-records', username, domain)
+                if any(isinstance(value, dict) and
+                       str(value.get('RECORD', '')).lower() == target + '._domainkey'
+                       for value in records.values()):
+                    raise Refused('Target DKIM DNS record needs administrator review.')
+            # Hestia may have set the MAIL flag before its DNS record appeared.
+            self.runner('v-delete-mail-domain-dkim', username, domain)
+        elif item.get('DKIM') == 'yes' and current == source:
+            if local_dns:
+                records = self._json_cli('v-list-dns-records', username, domain)
+                if any(isinstance(value, dict) and
+                       str(value.get('RECORD', '')).lower() == target + '._domainkey'
+                       for value in records.values()):
+                    raise Refused('Target DKIM DNS record changed during recovery.')
+            self.runner('v-delete-mail-domain-dkim', username, domain)
+        elif item.get('DKIM') != 'no' or item.get('DKIM_SELECTOR') not in ('', None):
+            raise Refused('MAIL DKIM state changed outside the pending operation.')
+        if local_dns:
+            records = self._json_cli('v-list-dns-records', username, domain)
+            matches = [(record_id, value) for record_id, value in records.items()
+                       if isinstance(value, dict) and
+                       str(value.get('RECORD', '')).lower() == target + '._domainkey']
+            if matches:
+                self._remove_partial_dkim_record(username, domain, target, matches)
+        self.runner('v-add-mail-domain-dkim', username, domain, '', target)
+        if not self._dkim_selector_applied(username, domain, target, local_dns):
+            raise Refused('Hestia did not complete the DKIM selector change.')
+
+    def _finish_dkim_change(self, row):
+        try:
+            self._apply_dkim_change(row)
+            self.db.execute('BEGIN IMMEDIATE')
+            try:
+                current = self.db.execute('SELECT * FROM mail_dkim_changes WHERE customer=?',
+                                          (row['customer'],)).fetchone()
+                if not current or dict(current) != dict(row):
+                    raise Refused('DKIM reservation changed.')
+                if self.account(row['customer'], 'user')[0] != row['identity']:
+                    raise Refused('Customer identity changed during DKIM change.')
+                self.db.execute('DELETE FROM mail_dkim_changes WHERE customer=?',
+                                (row['customer'],))
+                self.db.execute('COMMIT')
+            except Exception:
+                self.db.execute('ROLLBACK')
+                raise
+        except Exception as exc:
+            self.db.execute("UPDATE mail_dkim_changes SET status='failed' WHERE customer=?",
+                            (row['customer'],))
+            raise Refused('DKIM selector change needs recovery from the reseller dashboard.') from exc
+
+    def _pending_dkim_view(self, reseller=None):
+        if reseller is None:
+            rows = self.db.execute('SELECT * FROM mail_dkim_changes ORDER BY created_at, customer')
+        else:
+            rows = self.db.execute('SELECT * FROM mail_dkim_changes WHERE reseller=? '
+                                   'ORDER BY created_at, customer', (reseller,))
+        return [dict(customer=row['customer'], reseller=row['reseller'], domain=row['domain'],
+                     source=row['source'], target=row['target'], status=row['status']) for row in rows]
+
+    def _recover_dkim(self, actor, role, request):
+        username = identifier(request.get('customer'), USER, 'customer')
+        row = self.db.execute('SELECT * FROM mail_dkim_changes WHERE customer=?',
+                              (username,)).fetchone()
+        if not row:
+            raise Refused('Pending DKIM change does not exist.')
+        if role != 'admin' and (role != 'reseller' or row['reseller'] != actor):
+            raise Refused('Customer does not belong to this reseller.')
+        self._confirm(request, row['domain'])
+        owner = self.db.execute('SELECT reseller, identity FROM customers WHERE username=?',
+                                (username,)).fetchone()
+        if (not owner or owner['reseller'] != row['reseller'] or
+                owner['identity'] != row['identity'] or
+                self.account(username, 'user')[0] != row['identity']):
+            raise Refused('Customer identity or reseller changed; administrator review required.')
+        with self._customer_change_lock(username):
+            self._finish_dkim_change(row)
+        return dict(customer=username, domain=row['domain'], resolution='finished')
+
+    def _web_alias(self, value):
+        if isinstance(value, str) and value.startswith('*.'):
+            return '*.' + self._domain(value[2:])
+        return self._domain(value)
+
+    def _redirect(self, value):
+        if not isinstance(value, str) or not (1 <= len(value) <= 2048) or value != value.lower():
+            raise Refused('Invalid web redirect.')
+        if any(ord(char) <= 32 or ord(char) >= 127 for char in value):
+            raise Refused('Invalid web redirect.')
+        try:
+            parsed = urlsplit(value if '://' in value else 'http://' + value)
+            if (parsed.scheme not in ('http', 'https') or parsed.username or parsed.password or
+                parsed.query or parsed.fragment or parsed.hostname is None):
+                raise Refused('Invalid web redirect.')
+            self._domain(parsed.hostname)
+            if parsed.port is not None and not (1 <= parsed.port <= 65535):
+                raise Refused('Invalid web redirect port.')
+        except ValueError as exc:
+            raise Refused('Invalid web redirect.') from exc
+        if not re.fullmatch(r'(?:https?://)?[a-z0-9.-]+(?::[0-9]{1,5})?(?:/[A-Za-z0-9._~/%-]*)?', value):
+            raise Refused('Invalid web redirect.')
+        return value
+
+    def _resource(self, username, kind, domain=None):
+        commands = {
+            'web': 'v-list-web-domains', 'dns': 'v-list-dns-domains',
+            'mail': 'v-list-mail-domains', 'db': 'v-list-databases',
+            'backup': 'v-list-user-backups',
+        }
+        if kind not in commands:
+            raise Refused('Unknown resource type.')
+        data = self._json_cli(commands[kind], username)
+        if domain is not None and domain not in data:
+            raise Refused('Resource does not belong to this customer.')
+        return data
+
+    def _database_options(self):
+        config = self._json_cli('v-list-sys-config').get('config')
+        if not isinstance(config, dict):
+            raise Refused('Database configuration is unavailable.')
+        enabled = set(str(config.get('DB_SYSTEM', '')).split(',')) & {'mysql', 'pgsql'}
+        try:
+            hosts = json.loads(self.runner('v-list-database-hosts', 'json'))
+        except (TypeError, ValueError) as exc:
+            raise Refused('Database hosts are unavailable.') from exc
+        if not isinstance(hosts, list):
+            raise Refused('Database hosts are unavailable.')
+        targets = set()
+        for item in hosts:
+            if not isinstance(item, dict) or item.get('SUSPENDED') == 'yes':
+                continue
+            db_type, host = item.get('TYPE'), item.get('HOST')
+            if (db_type in enabled and isinstance(host, str) and
+                    re.fullmatch(r'[A-Za-z0-9._:-]{1,253}', host)):
+                targets.add((db_type, host))
+        return [dict(type=db_type, host=host, value=db_type + '|' + host)
+                for db_type, host in sorted(targets)]
+
+    def database_sso(self, actor, request):
+        """Issue Hestia's short-lived phpMyAdmin token for one owned MySQL database."""
+        username = identifier(request.get('customer'), USER, 'customer')
+        fields = self.customer(username, actor)
+        if fields.get('SUSPENDED') == 'yes':
+            raise Refused('Suspended customer cannot use phpMyAdmin sign-in.')
+        database = identifier(request.get('database'), DBNAME, 'database')
+        item = self._resource(username, 'db', database)[database]
+        if not isinstance(item, dict) or item.get('TYPE') != 'mysql' or item.get('SUSPENDED') == 'yes':
+            raise Refused('This database is unavailable for phpMyAdmin sign-in.')
+        host = item.get('HOST')
+        if not isinstance(host, str) or not re.fullmatch(r'[A-Za-z0-9._:-]{1,253}', host):
+            raise Refused('Database host is unavailable.')
+        ip = request.get('client_ip')
+        if not isinstance(ip, str) or len(ip) > 1024 or not ip or any(ord(c) < 33 or ord(c) > 126 for c in ip):
+            raise Refused('Browser address is unavailable for phpMyAdmin sign-in.')
+        config_path = self.hestia / 'conf/hestia.conf'
+        sso_path = PMA_SSO
+        if config_path.is_symlink() or not config_path.is_file() or sso_path.is_symlink() or not sso_path.is_file():
+            raise Refused('Hestia phpMyAdmin SSO is disabled.')
+        config = dict(CONF_LINE.findall(config_path.read_text(encoding='utf-8')))
+        key = config.get('PHPMYADMIN_KEY', '')
+        if not key or len(key) > 256:
+            raise Refused('Hestia phpMyAdmin SSO is disabled.')
+        # Fail closed if a later Hestia version changes the native token contract.
+        native = sso_path.read_text(encoding='utf-8')
+        if 'function sso_expected_token(' not in native or 'hash_hmac(' not in native:
+            raise Refused('Hestia phpMyAdmin SSO token format is unsupported.')
+        issued = int(time.time())
+        payload = '\0'.join((database, username, ip, str(issued), host)).encode('utf-8')
+        token = hmac.new(key.encode('utf-8'), payload, hashlib.sha256).hexdigest()
+        return dict(customer=username, database=database, host=host, exp=issued,
+                    hestia_token=token)
+
+    def _stats_options(self):
+        config = self._json_cli('v-list-sys-config').get('config')
+        if not isinstance(config, dict):
+            raise Refused('Web statistics configuration is unavailable.')
+        raw = config.get('STATS_SYSTEM', '')
+        if raw == '':
+            return []
+        if not isinstance(raw, str):
+            raise Refused('Web statistics configuration is unavailable.')
+        options = raw.split(',')
+        if (len(options) > 8 or len(options) != len(set(options)) or
+                not all(re.fullmatch(r'[a-z0-9_-]{1,32}', option) for option in options)):
+            raise Refused('Web statistics configuration is unavailable.')
+        return options
+
+    def _fastcgi_available(self):
+        config = self._json_cli('v-list-sys-config').get('config')
+        return (isinstance(config, dict) and config.get('WEB_SYSTEM') == 'nginx' and
+                self._user_policy_enabled('POLICY_USER_EDIT_WEB_TEMPLATES'))
+
+    def _web_domain(self, username, domain):
+        self._resource(username, 'web', domain)
+        data = self._json_cli('v-list-web-domain', username, domain)
+        if domain not in data or not isinstance(data[domain], dict):
+            raise Refused('Web domain details are unavailable.')
+        return data[domain]
+
+    def _web_ips(self, username):
+        data = self._json_cli('v-list-user-ips', username)
+        if len(data) > 128:
+            raise Refused('Too many available Hestia IP addresses.')
+        available = {}
+        for address, item in data.items():
+            if not isinstance(address, str) or not isinstance(item, dict):
+                raise Refused('Invalid Hestia IP address response.')
+            try:
+                ipaddress.ip_address(address)
+            except ValueError as exc:
+                raise Refused('Invalid Hestia IP address response.') from exc
+            if item.get('STATUS') not in ('shared', 'dedicated'):
+                continue
+            public = item.get('NAT') or address
+            try:
+                ipaddress.ip_address(public)
+            except (TypeError, ValueError) as exc:
+                raise Refused('Invalid Hestia NAT address.') from exc
+            available[address] = str(public)
+        return available
+
+    @contextmanager
+    def _customer_change_lock(self, username):
+        if os.name != 'posix':
+            yield
+            return
+        path = self.state / ('customer-change-' + username + '.lock')
+        fd = os.open(path, os.O_RDONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_nlink != 1:
+                raise Refused('Customer change lock is unavailable.')
+            os.fchmod(fd, 0o600)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as exc:
+                raise Refused('Customer change is still running.') from exc
+            self.customer_change_lock_fd = fd
+            yield
+        finally:
+            self.customer_change_lock_fd = None
+            os.close(fd)
+
+    def _change_web_ip(self, actor, username, domain, item, target):
+        available = self._web_ips(username)
+        if not isinstance(target, str) or target not in available:
+            raise Refused('IP address is unavailable to this customer.')
+        if item.get('IP') in (target, available[target]):
+            raise Refused('WEB domain already uses this IP address.')
+        if item.get('SUSPENDED') == 'yes':
+            raise Refused('Restore the WEB domain before changing its IP address.')
+        aliases = item.get('ALIAS', '')
+        if not isinstance(aliases, str) or len(aliases) > 8192:
+            raise Refused('Invalid WEB domain aliases.')
+        names = [domain]
+        for alias in aliases.split(',') if aliases else []:
+            self._web_alias(alias)
+            if alias not in names:
+                names.append(alias)
+        if len(names) > 128:
+            raise Refused('Too many WEB domain aliases.')
+        dns = self._resource(username, 'dns') if self.services()['dns'] else {}
+        zones = {}
+        for name in names:
+            if name in dns:
+                zone = dns[name]
+                if not isinstance(zone, dict) or zone.get('SUSPENDED') == 'yes':
+                    raise Refused('Restore related DNS zones before changing the WEB IP address.')
+                old_ip = zone.get('IP')
+                try:
+                    ipaddress.ip_address(old_ip)
+                except (TypeError, ValueError) as exc:
+                    raise Refused('Related DNS zone IP is unavailable.') from exc
+                zones[name] = old_ip
+        mail = self._resource(username, 'mail') if self.services()['mail'] else {}
+        if domain in mail and (not isinstance(mail[domain], dict) or
+                               mail[domain].get('SUSPENDED') == 'yes'):
+            raise Refused('Restore the related MAIL domain before changing the WEB IP address.')
+        source = item.get('IP')
+        try:
+            ipaddress.ip_address(source)
+        except (TypeError, ValueError) as exc:
+            raise Refused('Current WEB IP is unavailable.') from exc
+        with self._customer_change_lock(username):
+            self.db.execute('BEGIN IMMEDIATE')
+            try:
+                customer = self.db.execute('SELECT reseller, identity FROM customers WHERE username=?',
+                                           (username,)).fetchone()
+                if (not customer or customer['reseller'] != actor or
+                        self.account(username, 'user')[0] != customer['identity'] or
+                        self.db.execute('SELECT 1 FROM web_ip_changes WHERE customer=?',
+                                        (username,)).fetchone() or
+                        self.db.execute('SELECT 1 FROM mail_dkim_changes WHERE customer=?',
+                                        (username,)).fetchone()):
+                    raise Refused('Customer access or WEB IP operation changed.')
+                self.db.execute('INSERT INTO web_ip_changes VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
+                                (username, actor, customer['identity'], domain, source, target,
+                                 available[target], aliases, json.dumps(zones), int(domain in mail),
+                                 'running', int(time.time())))
+                self.db.execute('COMMIT')
+            except Exception:
+                self.db.execute('ROLLBACK')
+                raise
+            row = self.db.execute('SELECT * FROM web_ip_changes WHERE customer=?',
+                                  (username,)).fetchone()
+            self._finish_web_ip_change(row)
+
+    def _apply_web_ip_change(self, row):
+        username, domain = row['customer'], row['domain']
+        if self.account(username, 'user')[0] != row['identity']:
+            raise Refused('Customer identity changed during WEB IP change.')
+        item = self._web_domain(username, domain)
+        if item.get('SUSPENDED') == 'yes' or item.get('ALIAS', '') != row['aliases']:
+            raise Refused('WEB domain changed during IP operation.')
+        available = self._web_ips(username)
+        if available.get(row['target']) != row['public']:
+            raise Refused('Target IP or NAT mapping changed during WEB IP operation.')
+        zones = json.loads(row['zones'])
+        if not isinstance(zones, dict) or len(zones) > 128:
+            raise Refused('Invalid saved DNS zones for WEB IP operation.')
+        dns = self._resource(username, 'dns') if zones else {}
+        for name, old_ip in zones.items():
+            self._domain(name)
+            current = dns.get(name)
+            if (not isinstance(current, dict) or current.get('SUSPENDED') == 'yes' or
+                    current.get('IP') not in (old_ip, row['public'])):
+                raise Refused('Related DNS zone changed during WEB IP operation.')
+        if row['mail']:
+            mail = self._resource(username, 'mail').get(domain)
+            if not isinstance(mail, dict) or mail.get('SUSPENDED') == 'yes':
+                raise Refused('Related MAIL domain changed during WEB IP operation.')
+        if item.get('IP') not in (row['source'], row['target'], row['public']):
+            raise Refused('WEB domain IP changed outside the pending operation.')
+        if item.get('IP') not in (row['target'], row['public']):
+            self.runner('v-change-web-domain-ip', username, domain, row['target'])
+        if self._web_domain(username, domain).get('IP') not in (row['target'], row['public']):
+            raise Refused('Hestia did not apply the WEB IP change.')
+        for name in zones:
+            if dns[name].get('IP') != row['public']:
+                self.runner('v-change-dns-domain-ip', username, name, row['public'])
+            if self._dns_domain(username, name).get('IP') != row['public']:
+                raise Refused('Hestia did not apply a related DNS IP change.')
+        if row['mail']:
+            self.runner('v-rebuild-mail-domain', username, domain)
+
+    def _finish_web_ip_change(self, row):
+        try:
+            self._apply_web_ip_change(row)
+            self.db.execute('BEGIN IMMEDIATE')
+            try:
+                current = self.db.execute('SELECT * FROM web_ip_changes WHERE customer=?',
+                                          (row['customer'],)).fetchone()
+                if not current or dict(current) != dict(row):
+                    raise Refused('WEB IP reservation changed.')
+                if self.account(row['customer'], 'user')[0] != row['identity']:
+                    raise Refused('Customer identity changed during WEB IP change.')
+                self.db.execute('DELETE FROM web_ip_changes WHERE customer=?',
+                                (row['customer'],))
+                self.db.execute('COMMIT')
+            except Exception:
+                self.db.execute('ROLLBACK')
+                raise
+        except Exception as exc:
+            self.db.execute("UPDATE web_ip_changes SET status='failed' WHERE customer=?",
+                            (row['customer'],))
+            raise Refused('WEB IP change needs recovery from the reseller dashboard.') from exc
+
+    def _pending_web_ip_view(self, reseller=None):
+        if reseller is None:
+            rows = self.db.execute('SELECT * FROM web_ip_changes ORDER BY created_at, customer')
+        else:
+            rows = self.db.execute('SELECT * FROM web_ip_changes WHERE reseller=? '
+                                   'ORDER BY created_at, customer', (reseller,))
+        return [dict(customer=row['customer'], reseller=row['reseller'], domain=row['domain'],
+                     target=row['public'], status=row['status']) for row in rows]
+
+    def _recover_web_ip(self, actor, role, request):
+        username = identifier(request.get('customer'), USER, 'customer')
+        row = self.db.execute('SELECT * FROM web_ip_changes WHERE customer=?',
+                              (username,)).fetchone()
+        if not row:
+            raise Refused('Pending WEB IP change does not exist.')
+        if role != 'admin' and (role != 'reseller' or row['reseller'] != actor):
+            raise Refused('Customer does not belong to this reseller.')
+        self._confirm(request, row['domain'])
+        owner = self.db.execute('SELECT reseller, identity FROM customers WHERE username=?',
+                                (username,)).fetchone()
+        if (not owner or owner['reseller'] != row['reseller'] or
+                owner['identity'] != row['identity'] or
+                self.account(username, 'user')[0] != row['identity']):
+            raise Refused('Customer identity or reseller changed; administrator review required.')
+        with self._customer_change_lock(username):
+            self._finish_web_ip_change(row)
+        return dict(customer=username, domain=row['domain'], resolution='finished')
+
+    def _dns_domain(self, username, domain):
+        self._resource(username, 'dns', domain)
+        data = self._json_cli('v-list-dns-domain', username, domain)
+        if domain not in data or not isinstance(data[domain], dict):
+            raise Refused('DNS domain details are unavailable.')
+        return data[domain]
+
+    def _dnssec_available(self):
+        config = self._json_cli('v-list-sys-config').get('config')
+        return isinstance(config, dict) and config.get('DNS_CLUSTER_SYSTEM') == 'hestia-zone'
+
+    def _dnssec_public_key(self, username, domain):
+        data = self._json_cli('v-list-dnssec-public-key', username, domain)
+        item = data.get(domain)
+        if not isinstance(item, dict):
+            raise Refused('DNSSEC public key is unavailable.')
+        fields = {}
+        for field in ('RECORD', 'DS', 'KEYTAG', 'FLAG', 'ALGORITHM'):
+            value = item.get(field)
+            if not isinstance(value, str) or len(value) > 4096 or any(ord(char) < 32 for char in value):
+                raise Refused('DNSSEC public key is unavailable.')
+            fields[field] = value
+        if not fields['RECORD'].strip() or not fields['DS'].strip() or any(
+                not fields[field].isdigit() for field in ('KEYTAG', 'FLAG', 'ALGORITHM')):
+            raise Refused('DNSSEC public key is unavailable.')
+        return fields
+
+    def _user_policy_enabled(self, key):
+        config = self._json_cli('v-list-sys-config').get('config')
+        return isinstance(config, dict) and config.get(key) == 'yes'
+
+    def _mail_domain(self, username, domain):
+        self._resource(username, 'mail', domain)
+        data = self._json_cli('v-list-mail-domain', username, domain)
+        if domain not in data or not isinstance(data[domain], dict):
+            raise Refused('Mail domain details are unavailable.')
+        return data[domain]
+
+    def _mail_protection_available(self):
+        config = self._json_cli('v-list-sys-config').get('config')
+        if not isinstance(config, dict):
+            raise Refused('Hestia mail service configuration is unavailable.')
+        antispam = bool(config.get('ANTISPAM_SYSTEM'))
+        return dict(antispam=antispam, antivirus=bool(config.get('ANTIVIRUS_SYSTEM')),
+                    reject=antispam, dkim=True)
+
+    def _mail_dns_records(self, username, domain, mail):
+        ips = self._json_cli('v-list-user-ips', username)
+        address = None
+        for key, value in reversed(list(ips.items())):
+            if not isinstance(value, dict):
+                continue
+            candidate = value.get('NAT') or key
+            try:
+                address = ipaddress.ip_address(candidate)
+            except (TypeError, ValueError):
+                continue
+            break
+        if address is None:
+            raise Refused('Customer mail IP address is unavailable.')
+        ip_type = 'A' if address.version == 4 else 'AAAA'
+        ip_spf = 'ip4' if address.version == 4 else 'ip6'
+        records = [dict(name='mail.' + domain, type=ip_type, value=str(address), ttl=14400),
+                   dict(name=domain, type='MX', value='mail.' + domain + '.',
+                        priority=10, ttl=14400),
+                   dict(name=domain, type='TXT',
+                        value=f'v=spf1 a mx {ip_spf}:{address} -all', ttl=14400),
+                   dict(name='_dmarc.' + domain, type='TXT',
+                        value='v=DMARC1; p=quarantine; pct=100', ttl=14400)]
+        config = self._json_cli('v-list-sys-config').get('config')
+        if not isinstance(config, dict):
+            raise Refused('Hestia mail configuration is unavailable.')
+        if config.get('WEBMAIL_SYSTEM') and config.get('WEBMAIL_ALIAS'):
+            alias = config['WEBMAIL_ALIAS']
+            if not isinstance(alias, str) or not re.fullmatch(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?', alias):
+                raise Refused('Hestia webmail alias is invalid.')
+            records.insert(1, dict(name=alias + '.' + domain, type=ip_type,
+                                   value=str(address), ttl=14400))
+        if mail.get('DKIM') == 'yes':
+            data = self._json_cli('v-list-mail-domain-dkim-dns', username, domain)
+            if len(data) != 1:
+                raise Refused('Mail DKIM record is unavailable.')
+            name, item = next(iter(data.items()))
+            selector = mail.get('DKIM_SELECTOR') or 'mail'
+            if (not isinstance(name, str) or not isinstance(item, dict) or
+                not isinstance(selector, str) or
+                not re.fullmatch(r'[a-z0-9_-]{1,63}', selector) or
+                name != selector + '._domainkey'):
+                raise Refused('Mail DKIM record is invalid.')
+            value = item.get('TXT', '')
+            if not isinstance(value, str):
+                raise Refused('Mail DKIM record is invalid.')
+            value = value.strip("'\"")
+            if (len(value) > 4096 or not re.fullmatch(r'v=DKIM1; k=[a-z0-9-]{1,32}; p=[A-Za-z0-9+/=]+', value)):
+                raise Refused('Mail DKIM public key is unavailable.')
+            records.append(dict(name=name + '.' + domain, type='TXT', value=value, ttl=3600))
+        return records
+
+    def _webmail_options(self):
+        config = self._json_cli('v-list-sys-config').get('config')
+        if not isinstance(config, dict):
+            raise Refused('Hestia webmail configuration is unavailable.')
+        if not config.get('WEB_SYSTEM') or not config.get('IMAP_SYSTEM') or not config.get('WEBMAIL_ALIAS'):
+            return []
+        clients = config.get('WEBMAIL_SYSTEM', '')
+        if not isinstance(clients, str):
+            return []
+        return [client for client in clients.split(',')
+                if re.fullmatch(r'[a-z0-9_-]{1,32}', client)]
+
+    def _ftp_account(self, username, item, value):
+        if (not isinstance(value, str) or not value.startswith(username + '_') or
+            len(value) > 32 or not FTP_SUFFIX.fullmatch(value[len(username) + 1:]) or
+            value not in item.get('FTP_USER', '').split(':')):
+            raise Refused('FTP account does not belong to this domain.')
+        return value
+
+    def _proxy_extensions(self, value):
+        if not isinstance(value, str) or not (1 <= len(value) <= 2048):
+            raise Refused('Invalid proxy extensions.')
+        extensions = [part.strip().lower() for part in value.split(',')]
+        if (len(extensions) > 128 or
+                any(not (1 <= len(part) <= 64) or part.startswith('.') or
+                    part.endswith('.') or '..' in part or
+                    any(not (char.isalnum() or char in '_.-') for char in part)
+                    for part in extensions) or
+                len(set(extensions)) != len(extensions)):
+            raise Refused('Invalid proxy extensions.')
+        return ','.join(extensions)
+
+    def _ftp_path(self, actor, username, domain, value):
+        if (not isinstance(value, str) or len(value) > 255 or not value.startswith('/') or
+                value == '/' or any(not re.fullmatch(r'[A-Za-z0-9._-]{1,100}', part)
+                                    or part in ('.', '..') for part in value[1:].split('/'))):
+            raise Refused('Choose an existing folder inside the WEB domain.')
+        _, account, home_fd = self._file_context(actor, {'customer': username})
+        fd = home_fd
+        try:
+            for part in ['web', domain, *value[1:].split('/')]:
+                next_fd = os.open(part, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+                os.close(fd)
+                fd = next_fd
+            if os.fstat(fd).st_uid != account.pw_uid:
+                raise Refused('FTP folder is not owned by this customer.')
+        except OSError as exc:
+            raise Refused('FTP folder is unavailable or contains a symlink.') from exc
+        finally:
+            os.close(fd)
+        return value
+
+    def _field(self, request, name, pattern, label=None):
+        return identifier(request.get(name), pattern, label or name)
+
+    def _public_resource(self, kind, data):
+        fields = RESOURCE_FIELDS[kind]
+        return {name: {field: value.get(field, '') if isinstance(value.get(field, ''),
+                       (str, int, float, bool)) else '' for field in fields}
+                for name, value in data.items() if isinstance(name, str) and isinstance(value, dict)}
+
+    def _password(self, request):
+        value = request.get('password')
+        if not isinstance(value, str) or not (12 <= len(value) <= 256) or any(ord(c) < 32 for c in value):
+            raise Refused('Password must contain 12–256 printable characters.')
+        return value
+
+    def _backup(self, username, value):
+        if (not isinstance(value, str) or not value.startswith(username + '.') or
+            not re.fullmatch(r'[A-Za-z0-9._-]{1,255}\.tar', value)):
+            raise Refused('Invalid customer backup name.')
+        return value, self._resource(username, 'backup', value)[value]
+
+    def _backup_folder(self):
+        config = self._json_cli('v-list-sys-config').get('config', {})
+        folder = config.get('BACKUP') if isinstance(config, dict) else None
+        if not isinstance(folder, str) or not folder.startswith('/') or '\x00' in folder:
+            raise Refused('Invalid Hestia backup location.')
+        return folder
+
+    def _backup_cached(self, username, backup, folder=None):
+        if (not backup.startswith(username + '.') or
+                not re.fullmatch(r'[A-Za-z0-9._-]{1,255}\.tar', backup)):
+            return False
+        folder_fd = os.open(folder or self._backup_folder(), os.O_RDONLY | os.O_DIRECTORY |
+                            os.O_NOFOLLOW | os.O_CLOEXEC)
+        try:
+            try:
+                info = os.stat(backup, dir_fd=folder_fd, follow_symlinks=False)
+            except FileNotFoundError:
+                return False
+            return stat.S_ISREG(info.st_mode)
+        finally:
+            os.close(folder_fd)
+
+    def _backup_components(self, username, backup):
+        detail = self._json_cli('v-list-user-backup', username, backup).get(backup)
+        if not isinstance(detail, dict):
+            raise Refused('Backup contents are unavailable.')
+        fields = {'web': ('WEB', DOMAIN), 'dns': ('DNS', DOMAIN),
+                  'mail': ('MAIL', DOMAIN), 'db': ('DB', DBNAME),
+                  'udir': ('UDIR', re.compile(r'^[A-Za-z0-9._-]{1,128}$'))}
+        components = {}
+        for kind, (field, pattern) in fields.items():
+            raw = detail.get(field, '')
+            if not isinstance(raw, str) or len(raw) > 32768:
+                raise Refused('Backup contents are invalid.')
+            names = [name for name in raw.split(',') if name]
+            if len(names) > 1000 or len(names) != len(set(names)):
+                raise Refused('Backup contents are invalid.')
+            for name in names:
+                identifier(name, pattern, 'backup component')
+                if kind == 'udir' and '..' in name:
+                    raise Refused('Backup directory name is invalid.')
+            components[kind] = names
+        cron = detail.get('CRON', '')
+        if not isinstance(cron, str) or (cron and not re.fullmatch(r'[0-9]{1,6}', cron)):
+            raise Refused('Backup CRON contents are invalid.')
+        components['cron'] = ['jobs'] if cron and int(cron) > 0 else []
+        return components
+
+    def _quick_catalog(self, username, domain, mode, app=None, options=None):
+        payload = dict(mode=mode, customer=username, domain=domain,
+                       app=app, options=options)
+        result = subprocess.run(
+            [str(self.hestia / 'php/bin/php'), str(Path(__file__).with_name('app_catalog.php'))],
+            input=json.dumps(payload), text=True, capture_output=True,
+            timeout=600 if mode == 'install' else 90, check=False,
+        )
+        try:
+            data = json.loads(result.stdout)
+        except ValueError as exc:
+            raise Refused('Hestia application catalog is unavailable.') from exc
+        if not isinstance(data, dict) or result.returncode or data.get('ok') is not True:
+            raise Refused('Hestia application operation failed. Check its action log.')
+        return data
+
+    def _quick_fields(self, username, domain, app):
+        data = self._quick_catalog(username, domain, 'options', app)
+        fields = data.get('fields')
+        if not isinstance(fields, dict) or len(fields) > 50:
+            raise Refused('Hestia application options are unavailable.')
+        return data
+
+    def _quick_install(self, actor, username, request):
+        if not self.services()['web']:
+            raise Refused('Web service is disabled.')
+        domain = self._domain(request.get('domain'))
+        web = self._web_domain(username, domain)
+        if web.get('CUSTOM_DOCROOT'):
+            raise Refused('Quick install requires the default WEB document root.')
+        app = self._field(request, 'app', re.compile(r'^[A-Za-z][A-Za-z0-9]{0,40}$'))
+        catalog = self._quick_fields(username, domain, app)
+        if catalog.get('clean') is not True:
+            raise Refused('Remove existing web files before installing an application.')
+        listing = self.files(actor, dict(action='fs-list', customer=username,
+                                         path=f'web/{domain}/public_html'))['entries']
+        if any(item.get('name') not in ('index.html', 'robots.txt') or
+               item.get('kind') != 'file' for item in listing):
+            raise Refused('Web root contains files or links.')
+        raw = request.get('app_options')
+        if not isinstance(raw, str) or len(raw.encode('utf-8')) > 32768:
+            raise Refused('Invalid application options.')
+        try:
+            supplied = json.loads(raw)
+        except ValueError as exc:
+            raise Refused('Invalid application options.') from exc
+        if not isinstance(supplied, dict) or any(key not in catalog['fields'] for key in supplied):
+            raise Refused('Unsupported application option.')
+        options = {}
+        for key, field in catalog['fields'].items():
+            if not isinstance(key, str) or not re.fullmatch(r'[A-Za-z][A-Za-z0-9_]{0,63}', key) or not isinstance(field, dict):
+                raise Refused('Invalid application option schema.')
+            kind = field.get('type')
+            value = supplied.get(key, field.get('default', ''))
+            if kind == 'boolean':
+                if value in ('true', 'false'):
+                    value = value == 'true'
+                if type(value) is not bool:
+                    raise Refused('Invalid application switch.')
+            elif kind in ('text', 'password', 'select'):
+                if not isinstance(value, str) or len(value) > 512 or any(ord(char) < 32 or ord(char) == 127 for char in value):
+                    raise Refused('Invalid application field.')
+                if kind == 'select':
+                    choices = field.get('choices')
+                    if not isinstance(choices, list) or value not in [choice.get('value') for choice in choices if isinstance(choice, dict)]:
+                        raise Refused('Application selection is unavailable.')
+                elif key in ('database_name', 'database_user'):
+                    if not re.fullmatch(r'[A-Za-z0-9_]{1,63}', value):
+                        raise Refused('Invalid database name or user.')
+                elif kind == 'password' and key != 'database_password' and not (12 <= len(value) <= 256):
+                    raise Refused('Application password must contain 12–256 characters.')
+                elif not value and key != 'database_password':
+                    raise Refused('Application field is required.')
+            else:
+                raise Refused('Unsupported application field type.')
+            if value != '':
+                options[key] = value
+        if 'database_create' in catalog['fields'] and not self.services()['db']:
+            raise Refused('Database service is disabled.')
+        if options.get('database_create') is True:
+            prefix = username + '_'
+            for key in ('database_name', 'database_user'):
+                value = options.get(key, '')
+                if value and not DBNAME.fullmatch(value if value.startswith(prefix) else prefix + value):
+                    raise Refused('Database name or user is too long.')
+        if options.get('database_create') is False:
+            name, dbuser = options.get('database_name', ''), options.get('database_user', '')
+            if not name or not dbuser or not options.get('database_password'):
+                raise Refused('Existing database credentials are required.')
+            prefix = username + '_'
+            database = name if name.startswith(prefix) else prefix + name
+            database_user = dbuser if dbuser.startswith(prefix) else prefix + dbuser
+            if not DBNAME.fullmatch(database) or not DBNAME.fullmatch(database_user):
+                raise Refused('Invalid existing database name or user.')
+            item = self._resource(username, 'db', database)[database]
+            if (item.get('TYPE') != 'mysql' or item.get('HOST') != options.get('database_host')
+                    or item.get('DBUSER') != database_user or item.get('SUSPENDED') == 'yes'):
+                raise Refused('Existing database does not belong to this customer.')
+        self._quick_catalog(username, domain, 'install', app, options)
+        return dict(customer=username, kind='quick-app', app=app, domain=domain)
+
+    def _backup_exclusions(self, username):
+        data = self._json_cli('v-list-user-backup-exclusions', username)
+        result = {}
+        for field in ('WEB', 'DNS', 'MAIL', 'DB', 'CRON', 'USER'):
+            entries = data.get(field)
+            if not isinstance(entries, dict) or len(entries) > 100:
+                raise Refused('Backup exclusions are unavailable.')
+            values = []
+            for name, suffix in entries.items():
+                if (not isinstance(name, str) or not isinstance(suffix, str) or
+                        len(name) + len(suffix) > 1024):
+                    raise Refused('Backup exclusions are invalid.')
+                values.append(name + (':' + suffix if suffix else ''))
+            result[field.lower()] = values
+        return result
+
+    def _set_backup_exclusions(self, username, request):
+        fields = {}
+        for field in ('web', 'dns', 'mail', 'db', 'cron', 'user'):
+            raw = request.get('exclude_' + field)
+            if not isinstance(raw, str) or len(raw) > 4096:
+                raise Refused('Invalid backup exclusions.')
+            entries = [] if not raw.strip() else [item.strip() for item in raw.split(',')]
+            if len(entries) > 100 or any(not item for item in entries) or len(set(entries)) != len(entries):
+                raise Refused('Invalid backup exclusions.')
+            for entry in entries:
+                if '..' in entry or "'" in entry or any(ord(char) < 33 or ord(char) > 126
+                                                   for char in entry):
+                    raise Refused('Invalid backup exclusion entry.')
+                if field in ('web', 'mail'):
+                    parts = entry.split(':')
+                    if len(parts) > 2 or not parts[0]:
+                        raise Refused('Invalid backup exclusion entry.')
+                    if parts[0] != '*':
+                        domain = self._domain(parts[0])
+                        self._resource(username, field, domain)
+                    if len(parts) == 2:
+                        if field == 'mail':
+                            identifier(parts[1], LOCAL, 'mail exclusion')
+                        elif not re.fullmatch(r'[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*/?', parts[1]):
+                            raise Refused('Invalid web backup exclusion path.')
+                elif field == 'dns':
+                    if entry != '*':
+                        self._resource(username, 'dns', self._domain(entry))
+                elif field == 'db':
+                    if entry != '*':
+                        self._resource(username, 'db', identifier(entry, DBNAME, 'database'))
+                elif field == 'cron':
+                    if entry != '*':
+                        raise Refused('CRON exclusions only support *.')
+                elif field == 'user':
+                    if entry != '*' and not re.fullmatch(
+                            r'[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*/?', entry):
+                        raise Refused('Invalid user directory exclusion.')
+            fields[field.upper()] = ','.join(entries)
+        with tempfile.TemporaryDirectory(prefix='hst_reseller_exclusions_') as folder:
+            path = Path(folder) / 'exclusions.conf'
+            path.write_text(''.join(f"{key}='{value}'\n" for key, value in fields.items()),
+                            encoding='ascii')
+            path.chmod(0o600)
+            self.runner('v-update-user-backup-exclusions', username, str(path))
+
+    def _run_with_password(self, command, *args, password):
+        secret = self._secret(password)
+        try:
+            self.runner(command, *args, secret)
+        finally:
+            Path(secret).unlink(missing_ok=True)
+
+    def _pem(self, value, kind):
+        if (not isinstance(value, str) or not (1 <= len(value) <= 65536)
+                or not value.isascii()):
+            raise Refused('Invalid SSL certificate or key.')
+        value = value.replace('\r\n', '\n').strip() + '\n'
+        if any(ord(char) < 32 and char != '\n' for char in value):
+            raise Refused('Invalid SSL certificate or key.')
+        labels = ('CERTIFICATE',) if kind == 'certificate' else (
+            'PRIVATE KEY', 'RSA PRIVATE KEY', 'EC PRIVATE KEY')
+        if not any(value.startswith(f'-----BEGIN {label}-----\n') and
+                   f'-----END {label}-----' in value for label in labels):
+            raise Refused('Invalid SSL certificate or key.')
+        return value
+
+    def _install_ssl(self, command, username, domain, request):
+        certificate = self._pem(request.get('certificate'), 'certificate')
+        private_key = self._pem(request.get('private_key'), 'private_key')
+        authority = request.get('ca_certificate', '')
+        if authority:
+            authority = self._pem(authority, 'certificate')
+        with tempfile.TemporaryDirectory(prefix='hst_reseller_ssl_') as folder:
+            for suffix, content in (('crt', certificate), ('key', private_key),
+                                    ('ca', authority)):
+                if content:
+                    path = Path(folder) / (domain + '.' + suffix)
+                    path.write_text(content, encoding='ascii')
+                    path.chmod(0o600)
+            self.runner(command, username, domain, folder)
+
+    def _letsencrypt_key_algo(self, request):
+        return self._field(request, 'key_algo', re.compile(r'^(ecdsa-256|ecdsa-384|rsa)$'))
+
+    def _letsencrypt_aliases(self, item, request):
+        configured = item.get('ALIAS', '')
+        selected = request.get('le_aliases', [])
+        if (not isinstance(configured, str) or not isinstance(selected, list)
+                or len(selected) > 64 or not all(isinstance(value, str) for value in selected)
+                or len(selected) != len(set(selected))):
+            raise Refused('Invalid Let’s Encrypt alias selection.')
+        available = set(configured.split(',')) if configured else set()
+        for alias in selected:
+            if not isinstance(alias, str) or alias not in available or self._web_alias(alias) != alias:
+                raise Refused('Let’s Encrypt alias is not attached to this web domain.')
+        result = ','.join(selected)
+        if len(result) > 2048:
+            raise Refused('Too many Let’s Encrypt aliases.')
+        return result
+
+    def resources(self, actor, request):
+        username = identifier(request.get('customer'), USER, 'customer')
+        self.customer(username, actor)
+        action = request.get('action')
+        kind = request.get('kind')
+        if action == 'resource-list':
+            if kind in CUSTOMER_FEEDS:
+                return dict(customer=username, kind=kind,
+                            rows=self._customer_feed(username, kind))
+            if kind == 'backup-exclusions':
+                return dict(customer=username, kind=kind,
+                            exclusions=self._backup_exclusions(username))
+            if kind == 'backup-detail':
+                backup, item = self._backup(username, request.get('backup'))
+                return dict(customer=username, kind=kind, backup=backup,
+                            fetch_required=('google' in item.get('TYPE', '').split(',') and
+                                            not self._backup_cached(username, backup)),
+                            components=self._backup_components(username, backup))
+            if kind in ('quick-apps', 'quick-app'):
+                if not self.services()['web']:
+                    raise Refused('Web service is disabled.')
+                domain = self._domain(request.get('domain'))
+                web = self._web_domain(username, domain)
+                if web.get('CUSTOM_DOCROOT'):
+                    raise Refused('Quick install requires the default WEB document root.')
+                if kind == 'quick-apps':
+                    catalog = self._quick_catalog(username, domain, 'list')
+                    return dict(customer=username, kind=kind, domain=domain,
+                                apps=catalog.get('apps', []))
+                app = self._field(request, 'app', re.compile(r'^[A-Za-z][A-Za-z0-9]{0,40}$'))
+                catalog = self._quick_fields(username, domain, app)
+                databases = []
+                if 'database_create' in catalog['fields']:
+                    databases = [dict(name=name, user=item.get('DBUSER', ''),
+                                      host=item.get('HOST', ''))
+                                 for name, item in self._resource(username, 'db').items()
+                                 if isinstance(item, dict) and item.get('TYPE') == 'mysql'
+                                 and item.get('SUSPENDED') != 'yes']
+                return dict(customer=username, kind=kind, domain=domain, app=app,
+                            fields=catalog['fields'], clean=catalog.get('clean') is True,
+                            databases=databases)
+            if kind == 'web-domain':
+                domain = self._domain(request.get('domain'))
+                item = self._web_domain(username, domain)
+                templates_editable = self._user_policy_enabled('POLICY_USER_EDIT_WEB_TEMPLATES')
+                return dict(customer=username, kind=kind, domain=domain,
+                            item=self._public_resource(kind, {domain: item})[domain],
+                            stats_options=self._stats_options(),
+                            fastcgi_available=self._fastcgi_available(),
+                            available_ips=[dict(ip=ip, public=public)
+                                           for ip, public in sorted(self._web_ips(username).items())],
+                            target_domains=sorted(name for name in self._resource(username, 'web')
+                                                  if DOMAIN.fullmatch(name)),
+                            templates_editable=templates_editable,
+                            web_templates=(self._options_cli('v-list-web-templates', r'[A-Za-z0-9_-]{1,64}')
+                                           if templates_editable else []),
+                            backend_templates=(self._options_cli('v-list-web-templates-backend',
+                                                                 r'[A-Za-z0-9_-]{1,64}')
+                                               if templates_editable else []),
+                            proxy_templates=(self._options_cli('v-list-web-templates-proxy',
+                                                               r'[A-Za-z0-9_-]{1,64}')
+                                             if templates_editable and self.services()['proxy'] else []))
+            if kind == 'web-logs':
+                domain = self._domain(request.get('domain'))
+                self._resource(username, 'web', domain)
+                log_type = self._field(request, 'log_type', re.compile(r'^(access|error)$'))
+                command = ('v-list-web-domain-accesslog' if log_type == 'access'
+                           else 'v-list-web-domain-errorlog')
+                raw = self.runner(command, username, domain, '100', 'plain')
+                if not isinstance(raw, str) or len(raw.encode('utf-8')) > 256 * 1024:
+                    raise Refused('Web log output is unavailable or too large.')
+                return dict(customer=username, kind=kind, domain=domain,
+                            log_type=log_type, lines=raw.splitlines()[-100:])
+            if kind == 'dns-domain':
+                domain = self._domain(request.get('domain'))
+                item = self._dns_domain(username, domain)
+                templates_editable = self._user_policy_enabled('POLICY_USER_EDIT_DNS_TEMPLATES')
+                dnssec_key = None
+                dnssec_key_error = ''
+                if item.get('DNSSEC') == 'yes':
+                    try:
+                        dnssec_key = self._dnssec_public_key(username, domain)
+                    except Refused:
+                        dnssec_key_error = 'Hestia did not return the DNSSEC public key for this zone.'
+                return dict(customer=username, kind=kind, domain=domain,
+                            item=self._public_resource(kind, {domain: item})[domain],
+                            dnssec_key=dnssec_key, dnssec_key_error=dnssec_key_error,
+                            dnssec_available=self._dnssec_available(),
+                            templates_editable=templates_editable,
+                            templates=(self._options_cli('v-list-dns-templates', r'[A-Za-z0-9_-]{1,64}')
+                                       if templates_editable else []))
+            if kind == 'dns-records':
+                domain = self._domain(request.get('domain'))
+                self._resource(username, 'dns', domain)
+                records = self._json_cli('v-list-dns-records', username, domain)
+                return dict(customer=username, kind=kind, records=self._public_resource(kind, records))
+            if kind == 'mail-accounts':
+                domain = self._domain(request.get('domain'))
+                self._resource(username, 'mail', domain)
+                accounts = self._json_cli('v-list-mail-accounts', username, domain)
+                return dict(customer=username, kind=kind, accounts=self._public_resource(kind, accounts))
+            if kind == 'mail-domain':
+                domain = self._domain(request.get('domain'))
+                item = self._mail_domain(username, domain)
+                return dict(customer=username, kind=kind, domain=domain,
+                            item=self._public_resource(kind, {domain: item})[domain],
+                            protection_available=self._mail_protection_available(),
+                            webmail_options=self._webmail_options())
+            if kind == 'mail-dns':
+                domain = self._domain(request.get('domain'))
+                item = self._mail_domain(username, domain)
+                return dict(customer=username, kind=kind, domain=domain,
+                            records=self._mail_dns_records(username, domain, item))
+            if kind == 'db':
+                return dict(customer=username, kind=kind,
+                            items=self._public_resource(kind, self._resource(username, kind)),
+                            targets=self._database_options())
+            if kind == 'backup':
+                items = self._public_resource(kind, self._resource(username, kind))
+                folder = self._backup_folder() if items else None
+                for name, item in items.items():
+                    item['CACHED'] = self._backup_cached(username, name, folder)
+                return dict(customer=username, kind=kind, items=items)
+            return dict(customer=username, kind=kind,
+                        items=self._public_resource(kind, self._resource(username, kind)))
+        if action != 'resource-change':
+            raise Refused('Unknown resource action.')
+        operation = request.get('operation')
+        domain = None
+        if kind == 'quick-app':
+            if operation != 'install':
+                raise Refused('Unsupported application operation.')
+            return self._quick_install(actor, username, request)
+        if kind == 'notification':
+            notification_id = self._field(request, 'notification_id',
+                                          re.compile(r'^[1-9][0-9]{0,8}$'))
+            notices = self._customer_feed(username, 'notifications')
+            if notification_id not in notices:
+                raise Refused('Notification does not belong to this customer.')
+            if operation == 'ack':
+                self.runner('v-acknowledge-user-notification', username, notification_id)
+            elif operation == 'delete':
+                self._confirm(request, notification_id)
+                self.runner('v-delete-user-notification', username, notification_id)
+            else:
+                raise Refused('Unsupported notification operation.')
+            return dict(customer=username, kind=kind)
+        if kind in ('web', 'dns', 'mail', 'dns-records', 'mail-accounts'):
+            domain = self._domain(request.get('domain'))
+        if kind == 'web':
+            if operation == 'add':
+                self.runner('v-add-web-domain', username, domain)
+            elif operation == 'ip-change':
+                item = self._web_domain(username, domain)
+                self._change_web_ip(actor, username, domain, item, request.get('ip'))
+            elif operation in ('delete', 'suspend', 'unsuspend'):
+                self._resource(username, 'web', domain)
+                self._confirm(request, domain) if operation == 'delete' else None
+                self.runner({'delete': 'v-delete-web-domain', 'suspend': 'v-suspend-web-domain',
+                             'unsuspend': 'v-unsuspend-web-domain'}[operation], username, domain)
+            elif operation in ('docroot-change', 'docroot-reset'):
+                self._web_domain(username, domain)
+                if operation == 'docroot-reset':
+                    self.runner('v-change-web-domain-docroot', username, domain, 'default')
+                else:
+                    target = self._domain(request.get('target_domain'))
+                    self._resource(username, 'web', target)
+                    directory = request.get('subdirectory', '')
+                    if (not isinstance(directory, str) or len(directory) > 240 or
+                            (directory and not re.fullmatch(
+                                r'[A-Za-z0-9][A-Za-z0-9._-]{0,62}'
+                                r'(?:/[A-Za-z0-9][A-Za-z0-9._-]{0,62}){0,7}', directory))):
+                        raise Refused('Invalid document root subdirectory.')
+                    if target == domain and not directory:
+                        raise Refused('Use reset for the default document root.')
+                    self.runner('v-change-web-domain-docroot', username, domain,
+                                target, directory, 'yes')
+            elif operation in ('proxy-enable', 'proxy-settings', 'proxy-disable', 'cache-purge',
+                               'fastcgi-enable', 'fastcgi-settings', 'fastcgi-disable'):
+                item = self._web_domain(username, domain)
+                if operation.startswith('fastcgi-'):
+                    if not self._fastcgi_available():
+                        raise Refused('FastCGI cache is unavailable for this Hestia user.')
+                    active = item.get('FASTCGI_CACHE') == 'yes'
+                    if operation == 'fastcgi-disable':
+                        if not active:
+                            raise Refused('FastCGI cache is already disabled.')
+                        self.runner('v-delete-fastcgi-cache', username, domain, 'yes')
+                    else:
+                        if active != (operation == 'fastcgi-settings'):
+                            raise Refused('FastCGI cache state changed.')
+                        duration = request.get('fastcgi_duration')
+                        match = (re.fullmatch(r'([1-9][0-9]{0,3})([smd])', duration)
+                                 if isinstance(duration, str) else None)
+                        if (match is None or
+                                int(match[1]) * {'s': 1, 'm': 60, 'd': 86400}[match[2]] > 365 * 86400):
+                            raise Refused('Invalid FastCGI cache duration.')
+                        self.runner('v-add-fastcgi-cache', username, domain, duration, 'yes')
+                elif operation == 'cache-purge':
+                    proxy = item.get('PROXY', '')
+                    if (item.get('FASTCGI_CACHE') != 'yes' and
+                            not (isinstance(proxy, str) and
+                                 (proxy == 'caching' or proxy.startswith('caching-')))):
+                        raise Refused('Nginx caching is not enabled for this domain.')
+                    self.runner('v-purge-nginx-cache', username, domain, 'no')
+                elif not self.services()['proxy']:
+                    raise Refused('Web proxy service is unavailable.')
+                elif not self._user_policy_enabled('POLICY_USER_EDIT_WEB_TEMPLATES'):
+                    raise Refused('Hestia server policy does not allow users to edit WEB templates.')
+                elif operation == 'proxy-disable':
+                    if not item.get('PROXY'):
+                        raise Refused('Web proxy is not enabled.')
+                    self.runner('v-delete-web-domain-proxy', username, domain)
+                else:
+                    enabled = bool(item.get('PROXY'))
+                    if enabled != (operation == 'proxy-settings'):
+                        raise Refused('Web proxy state changed.')
+                    template = self._field(request, 'template',
+                                           re.compile(r'^[A-Za-z0-9_-]{1,64}$'))
+                    if template not in self._options_cli('v-list-web-templates-proxy',
+                                                         r'[A-Za-z0-9_-]{1,64}'):
+                        raise Refused('Web proxy template is unavailable in Hestia.')
+                    extensions = self._proxy_extensions(request.get('proxy_extensions'))
+                    if operation == 'proxy-enable':
+                        self.runner('v-add-web-domain-proxy', username, domain,
+                                    template, extensions)
+                    else:
+                        if template == item.get('PROXY') and extensions == item.get('PROXY_EXT'):
+                            raise Refused('Web proxy settings are already current.')
+                        self.runner('v-change-web-domain-proxy-tpl', username, domain,
+                                    template, extensions)
+            elif operation in ('template-web', 'template-backend', 'template-proxy'):
+                item = self._web_domain(username, domain)
+                if not self._user_policy_enabled('POLICY_USER_EDIT_WEB_TEMPLATES'):
+                    raise Refused('Hestia server policy does not allow users to edit WEB templates.')
+                template = self._field(request, 'template', re.compile(r'^[A-Za-z0-9_-]{1,64}$'))
+                command = {'template-web': 'v-list-web-templates',
+                           'template-backend': 'v-list-web-templates-backend',
+                           'template-proxy': 'v-list-web-templates-proxy'}[operation]
+                if operation == 'template-proxy' and not self.services()['proxy']:
+                    raise Refused('Web proxy service is unavailable.')
+                if template not in self._options_cli(command, r'[A-Za-z0-9_-]{1,64}'):
+                    raise Refused('Web template is unavailable in Hestia.')
+                if operation == 'template-proxy':
+                    extensions = item.get('PROXY_EXT', '')
+                    if not isinstance(extensions, str) or not re.fullmatch(r'[A-Za-z0-9,]{1,2048}', extensions):
+                        raise Refused('Current proxy extensions are unavailable.')
+                    self.runner('v-change-web-domain-proxy-tpl', username, domain, template, extensions)
+                else:
+                    change = ('v-change-web-domain-tpl' if operation == 'template-web'
+                              else 'v-change-web-domain-backend-tpl')
+                    self.runner(change, username, domain, template)
+            elif operation in ('ssl-install', 'ssl-delete', 'letsencrypt-enable',
+                               'letsencrypt-disable', 'ssl-force-enable',
+                               'ssl-force-disable', 'ssl-hsts-enable', 'ssl-hsts-disable'):
+                item = self._web_domain(username, domain)
+                if operation == 'ssl-install':
+                    if item.get('SSL') == 'yes':
+                        raise Refused('Web SSL is already enabled.')
+                    self._install_ssl('v-add-web-domain-ssl', username, domain, request)
+                elif operation == 'ssl-delete':
+                    if item.get('SSL') != 'yes' or item.get('LETSENCRYPT') == 'yes':
+                        raise Refused('Manual web SSL is not enabled.')
+                    if item.get('SSL_FORCE') == 'yes' or item.get('SSL_HSTS') == 'yes':
+                        raise Refused('Disable HTTPS redirect and HSTS first.')
+                    self._confirm(request, domain)
+                    self.runner('v-delete-web-domain-ssl', username, domain)
+                elif operation == 'letsencrypt-enable':
+                    if item.get('SSL') == 'yes' or item.get('LETSENCRYPT') == 'yes':
+                        raise Refused('Remove the current web certificate first.')
+                    aliases = self._letsencrypt_aliases(item, request)
+                    self.runner('v-add-letsencrypt-domain', username, domain, aliases, '',
+                                self._letsencrypt_key_algo(request))
+                elif operation == 'letsencrypt-disable':
+                    if item.get('LETSENCRYPT') != 'yes':
+                        raise Refused('Let’s Encrypt is not enabled for this web domain.')
+                    if item.get('SSL_FORCE') == 'yes' or item.get('SSL_HSTS') == 'yes':
+                        raise Refused('Disable HTTPS redirect and HSTS first.')
+                    self._confirm(request, domain)
+                    self.runner('v-delete-letsencrypt-domain', username, domain, '')
+                else:
+                    if item.get('SSL') != 'yes':
+                        raise Refused('Enable web SSL first.')
+                    field = 'SSL_FORCE' if operation.startswith('ssl-force-') else 'SSL_HSTS'
+                    enable = operation.endswith('enable')
+                    if (item.get(field) == 'yes') == enable:
+                        raise Refused('Web SSL setting already has this state.')
+                    self.runner('v-' + ('add' if enable else 'delete') + '-web-domain-' +
+                                ('ssl-force' if field == 'SSL_FORCE' else 'ssl-hsts'),
+                                username, domain)
+            elif operation in ('alias-add', 'alias-delete', 'redirect-add', 'redirect-delete',
+                               'stats-enable', 'stats-change', 'stats-disable', 'stats-auth-set',
+                               'stats-auth-disable', 'ftp-add', 'ftp-password',
+                               'ftp-delete', 'ftp-path'):
+                item = self._web_domain(username, domain)
+                if operation.startswith('alias-'):
+                    alias = self._web_alias(request.get('alias'))
+                    if operation == 'alias-add':
+                        self.runner('v-add-web-domain-alias', username, domain, alias, 'yes')
+                    else:
+                        if alias not in item.get('ALIAS', '').split(','):
+                            raise Refused('Alias does not belong to this domain.')
+                        self._confirm(request, alias)
+                        self.runner('v-delete-web-domain-alias', username, domain, alias, 'yes')
+                elif operation == 'redirect-add':
+                    redirect = self._redirect(request.get('redirect'))
+                    code = self._field(request, 'http_code', re.compile(r'^(301|302)$'))
+                    self.runner('v-add-web-domain-redirect', username, domain, redirect, code, 'yes')
+                elif operation == 'redirect-delete':
+                    if not item.get('REDIRECT'):
+                        raise Refused('Domain has no redirect.')
+                    self.runner('v-delete-web-domain-redirect', username, domain, 'yes')
+                elif operation == 'stats-enable':
+                    if item.get('STATS'):
+                        raise Refused('Statistics are already enabled.')
+                    options = self._stats_options()
+                    stats_system = request.get('stats_system', options[0] if len(options) == 1 else None)
+                    if stats_system not in options:
+                        raise Refused('Web statistics are unavailable.')
+                    self.runner('v-add-web-domain-stats', username, domain, stats_system)
+                elif operation == 'stats-change':
+                    if not item.get('STATS'):
+                        raise Refused('Enable web statistics first.')
+                    stats_system = request.get('stats_system')
+                    if stats_system not in self._stats_options():
+                        raise Refused('Web statistics are unavailable.')
+                    if stats_system == item['STATS']:
+                        raise Refused('Statistics already use this engine.')
+                    self.runner('v-change-web-domain-stats', username, domain, stats_system)
+                elif operation == 'stats-disable':
+                    if not item.get('STATS'):
+                        raise Refused('Statistics are not enabled.')
+                    if item.get('STATS_USER'):
+                        self.runner('v-delete-web-domain-stats-user', username, domain)
+                    self.runner('v-delete-web-domain-stats', username, domain)
+                elif operation == 'stats-auth-set':
+                    if not item.get('STATS'):
+                        raise Refused('Enable web statistics first.')
+                    stats_user = self._field(request, 'stats_user',
+                                             re.compile(r'^[A-Za-z][A-Za-z0-9._-]{0,31}$'),
+                                             'statistics username')
+                    self._run_with_password('v-add-web-domain-stats-user', username,
+                                            domain, stats_user,
+                                            password=self._password(request))
+                elif operation == 'stats-auth-disable':
+                    if not item.get('STATS_USER'):
+                        raise Refused('Statistics authentication is not enabled.')
+                    self.runner('v-delete-web-domain-stats-user', username, domain)
+                elif operation == 'ftp-add':
+                    suffix = self._field(request, 'ftp_suffix', FTP_SUFFIX)
+                    account = username + '_' + suffix
+                    if len(account) > 32 or account in item.get('FTP_USER', '').split(':'):
+                        raise Refused('FTP account name is unavailable.')
+                    self._run_with_password('v-add-web-domain-ftp', username, domain, suffix,
+                                            password=self._password(request))
+                else:
+                    account = self._ftp_account(username, item, request.get('ftp_user'))
+                    if operation == 'ftp-password':
+                        self._run_with_password('v-change-web-domain-ftp-password', username,
+                                                domain, account, password=self._password(request))
+                    elif operation == 'ftp-path':
+                        path = self._ftp_path(actor, username, domain, request.get('ftp_path'))
+                        self.runner('v-change-web-domain-ftp-path', username, domain, account, path)
+                    else:
+                        self._confirm(request, account)
+                        self.runner('v-delete-web-domain-ftp', username, domain, account)
+            else:
+                raise Refused('Unsupported web operation.')
+        elif kind == 'dns':
+            if operation == 'add':
+                ip = request.get('ip')
+                try:
+                    ipaddress.ip_address(ip)
+                except (ValueError, TypeError) as exc:
+                    raise Refused('Invalid IP address.') from exc
+                nameservers = []
+                gap = False
+                for number in range(1, 9):
+                    value = request.get(f'ns{number}', '')
+                    if not isinstance(value, str):
+                        raise Refused('Invalid DNS name server.')
+                    if not value:
+                        gap = True
+                    else:
+                        if gap:
+                            raise Refused('DNS name servers must be consecutive.')
+                        nameservers.append(self._domain(value))
+                if nameservers and (len(nameservers) < 2 or len(set(nameservers)) != len(nameservers)):
+                    raise Refused('Specify at least two distinct DNS name servers.')
+                self.runner('v-add-dns-domain', username, domain, ip, *nameservers)
+            elif operation in ('delete', 'suspend', 'unsuspend'):
+                self._resource(username, 'dns', domain)
+                self._confirm(request, domain) if operation == 'delete' else None
+                self.runner({'delete': 'v-delete-dns-domain', 'suspend': 'v-suspend-dns-domain',
+                             'unsuspend': 'v-unsuspend-dns-domain'}[operation], username, domain)
+            elif operation in ('ip', 'exp', 'ttl', 'soa', 'dnssec', 'template'):
+                self._dns_domain(username, domain)
+                if operation == 'ip':
+                    ip = request.get('ip')
+                    try:
+                        ipaddress.ip_address(ip)
+                    except (ValueError, TypeError) as exc:
+                        raise Refused('Invalid IP address.') from exc
+                    self.runner('v-change-dns-domain-ip', username, domain, ip)
+                elif operation == 'exp':
+                    exp = self._field(request, 'exp', re.compile(r'^\d{4}-\d{2}-\d{2}$'))
+                    try:
+                        date.fromisoformat(exp)
+                    except ValueError as exc:
+                        raise Refused('Invalid expiration date.') from exc
+                    self.runner('v-change-dns-domain-exp', username, domain, exp)
+                elif operation == 'ttl':
+                    ttl = self._field(request, 'ttl', re.compile(r'^[1-9][0-9]{0,7}$'))
+                    self.runner('v-change-dns-domain-ttl', username, domain, ttl)
+                elif operation == 'soa':
+                    soa = self._domain(request.get('soa'))
+                    self.runner('v-change-dns-domain-soa', username, domain, soa)
+                elif operation == 'dnssec':
+                    if not self._dnssec_available():
+                        raise Refused('DNSSEC requires Hestia DNS cluster mode hestia-zone.')
+                    status = self._field(request, 'status', re.compile(r'^(?:yes|no)$'))
+                    if status == 'no':
+                        self._confirm(request, domain)
+                    self.runner('v-change-dns-domain-dnssec', username, domain, status)
+                else:
+                    if not self._user_policy_enabled('POLICY_USER_EDIT_DNS_TEMPLATES'):
+                        raise Refused('Hestia server policy does not allow users to edit DNS templates.')
+                    template = self._field(request, 'template', re.compile(r'^[A-Za-z0-9_-]{1,64}$'))
+                    if template not in self._options_cli('v-list-dns-templates', r'[A-Za-z0-9_-]{1,64}'):
+                        raise Refused('DNS template is unavailable in Hestia.')
+                    self._confirm(request, domain)
+                    self.runner('v-change-dns-domain-tpl', username, domain, template)
+            else:
+                raise Refused('Unsupported DNS operation.')
+        elif kind == 'dns-records':
+            self._resource(username, 'dns', domain)
+            if operation in ('add', 'change'):
+                name = self._field(request, 'record', re.compile(r'^(?:@|\*|[A-Za-z0-9_.-]{1,253})$'))
+                record_type = request.get('record_type')
+                if record_type not in DNS_RECORD_TYPES:
+                    raise Refused('DNS record type is unavailable.')
+                value = request.get('value')
+                if not isinstance(value, str) or not (1 <= len(value) <= 2048) or any(ord(c) < 32 for c in value):
+                    raise Refused('Invalid DNS record value.')
+                priority = self._field(request, 'priority', re.compile(r'^[0-9]{1,5}$'))
+                if int(priority) > 65535:
+                    raise Refused('Invalid DNS record priority.')
+                if record_type == 'SRV':
+                    parts = value.split()
+                    if (len(parts) in (3, 4) and all(part.isascii() and part.isdigit()
+                                                     for part in parts[:-1])):
+                        value = priority + ' ' + ' '.join(parts[-3:])
+                if operation == 'add':
+                    self.runner('v-add-dns-record', username, domain, name, record_type, value, priority)
+                else:
+                    record_id = self._field(request, 'record_id', re.compile(r'^[1-9][0-9]{0,8}$'))
+                    if record_id not in self._json_cli('v-list-dns-records', username, domain):
+                        raise Refused('DNS record does not belong to this domain.')
+                    self.runner('v-change-dns-record', username, domain, record_id,
+                                name, record_type, value, priority)
+            elif operation in ('delete', 'suspend', 'unsuspend'):
+                record_id = self._field(request, 'record_id', re.compile(r'^[1-9][0-9]{0,8}$'))
+                records = self._json_cli('v-list-dns-records', username, domain)
+                if record_id not in records:
+                    raise Refused('DNS record does not belong to this domain.')
+                if operation == 'delete':
+                    self._confirm(request, record_id)
+                    self.runner('v-delete-dns-record', username, domain, record_id)
+                else:
+                    item = records[record_id]
+                    if not isinstance(item, dict) or (item.get('SUSPENDED') == 'yes') != (operation == 'unsuspend'):
+                        raise Refused('DNS record suspension state changed.')
+                    self.runner('v-' + operation + '-dns-record', username, domain, record_id)
+            else:
+                raise Refused('Unsupported DNS record operation.')
+        elif kind == 'mail':
+            if operation == 'add':
+                self.runner('v-add-mail-domain', username, domain)
+            elif operation in ('delete', 'suspend', 'unsuspend'):
+                self._resource(username, 'mail', domain)
+                self._confirm(request, domain) if operation == 'delete' else None
+                self.runner({'delete': 'v-delete-mail-domain', 'suspend': 'v-suspend-mail-domain',
+                             'unsuspend': 'v-unsuspend-mail-domain'}[operation], username, domain)
+            elif operation in ('antispam-enable', 'antispam-disable',
+                               'antivirus-enable', 'antivirus-disable',
+                               'dkim-enable', 'dkim-disable',
+                               'reject-enable', 'reject-disable'):
+                item = self._mail_domain(username, domain)
+                feature, mode = operation.split('-', 1)
+                field = feature.upper()
+                if (item.get(field) == 'yes') == (mode == 'enable'):
+                    raise Refused('Mail domain setting already has this state.')
+                if mode == 'enable' and not self._mail_protection_available()[feature]:
+                    raise Refused('Mail protection service is not enabled on this Hestia server.')
+                if feature == 'dkim' and mode == 'disable':
+                    self._confirm(request, domain)
+                command = 'v-' + ('add' if mode == 'enable' else 'delete') + '-mail-domain-' + feature
+                if feature == 'dkim' and mode == 'enable':
+                    selector = self._dkim_selector(request.get('selector', 'mail'))
+                    local_dns = self._check_dkim_record_available(username, domain, selector)
+                    self.runner(command, username, domain, '', selector)
+                    if not self._dkim_selector_applied(username, domain, selector, local_dns):
+                        raise Refused('Hestia did not complete DKIM setup. Check its mail and DNS state.')
+                else:
+                    self.runner(command, username, domain)
+            elif operation == 'dkim-selector-change':
+                self._change_dkim_selector(actor, username, domain, request)
+            elif operation in ('catchall-set', 'catchall-disable'):
+                item = self._mail_domain(username, domain)
+                if operation == 'catchall-set':
+                    email = request.get('email')
+                    if (not isinstance(email, str) or len(email) > 254 or
+                            not re.fullmatch(r'[A-Za-z0-9._+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,63}', email)):
+                        raise Refused('Invalid catchall address.')
+                    command = ('v-add-mail-domain-catchall' if item.get('CATCHALL') in ('', 'no', None)
+                               else 'v-change-mail-domain-catchall')
+                    self.runner(command, username, domain, email)
+                else:
+                    if item.get('CATCHALL') in ('', 'no', None):
+                        raise Refused('Catchall is not enabled.')
+                    self._confirm(request, domain)
+                    self.runner('v-delete-mail-domain-catchall', username, domain)
+            elif operation in ('ssl-install', 'ssl-delete', 'letsencrypt-enable',
+                               'letsencrypt-disable'):
+                item = self._mail_domain(username, domain)
+                if operation == 'ssl-install':
+                    if item.get('SSL') == 'yes':
+                        raise Refused('Mail SSL is already enabled.')
+                    self._install_ssl('v-add-mail-domain-ssl', username, domain, request)
+                elif operation == 'ssl-delete':
+                    if item.get('SSL') != 'yes' or item.get('LETSENCRYPT') == 'yes':
+                        raise Refused('Manual mail SSL is not enabled.')
+                    self._confirm(request, domain)
+                    self.runner('v-delete-mail-domain-ssl', username, domain)
+                elif operation == 'letsencrypt-enable':
+                    if item.get('SSL') == 'yes' or item.get('LETSENCRYPT') == 'yes':
+                        raise Refused('Remove the current mail certificate first.')
+                    if not self.services()['web']:
+                        raise Refused('Hestia requires a web service for Let’s Encrypt issuance.')
+                    self.runner('v-add-letsencrypt-domain', username, domain, '', 'yes',
+                                self._letsencrypt_key_algo(request))
+                else:
+                    if item.get('LETSENCRYPT') != 'yes':
+                        raise Refused('Let’s Encrypt is not enabled for this mail domain.')
+                    self._confirm(request, domain)
+                    self.runner('v-delete-letsencrypt-domain', username, domain, '', 'yes')
+            elif operation in ('webmail-enable', 'webmail-disable'):
+                item = self._mail_domain(username, domain)
+                current = item.get('WEBMAIL', '')
+                if operation == 'webmail-enable':
+                    client = self._field(request, 'webmail', re.compile(r'^[a-z0-9_-]{1,32}$'))
+                    if client not in self._webmail_options():
+                        raise Refused('Webmail client is not available on this Hestia server.')
+                    if current:
+                        raise Refused('Disable existing webmail first.')
+                    self.runner('v-add-mail-domain-webmail', username, domain, client)
+                else:
+                    if not current:
+                        raise Refused('Webmail is not enabled.')
+                    self._confirm(request, domain)
+                    self.runner('v-delete-mail-domain-webmail', username, domain)
+            elif operation in ('smtp-relay-set', 'smtp-relay-disable'):
+                item = self._mail_domain(username, domain)
+                if operation == 'smtp-relay-disable':
+                    if item.get('U_SMTP_RELAY') != 'true':
+                        raise Refused('SMTP relay is not enabled for this mail domain.')
+                    self._confirm(request, domain)
+                    self.runner('v-delete-mail-domain-smtp-relay', username, domain)
+                else:
+                    host = self._field(request, 'relay_host', SMTP_HOST, 'SMTP relay host')
+                    port = self._field(request, 'relay_port', re.compile(r'^[0-9]{1,5}$'),
+                                       'SMTP relay port')
+                    if not 1 <= int(port) <= 65535:
+                        raise Refused('SMTP relay port is out of range.')
+                    relay_user = request.get('relay_user', '')
+                    if (not isinstance(relay_user, str) or len(relay_user) > 254
+                            or (relay_user and not SMTP_USER.fullmatch(relay_user))):
+                        raise Refused('Invalid SMTP relay username.')
+                    relay_password = request.get('relay_password', '')
+                    if (not isinstance(relay_password, str) or any(
+                            char in relay_password for char in "'\"|")):
+                        raise Refused('Invalid SMTP relay password.')
+                    secret = self._secret(relay_password, minimum=0)
+                    try:
+                        self.runner('v-add-mail-domain-smtp-relay', username, domain,
+                                    host, relay_user, secret, port)
+                    finally:
+                        Path(secret).unlink(missing_ok=True)
+            else:
+                raise Refused('Unsupported mail operation.')
+        elif kind == 'mail-accounts':
+            self._resource(username, 'mail', domain)
+            account = self._field(request, 'account', LOCAL)
+            if operation == 'add':
+                self._run_with_password('v-add-mail-account', username, domain, account,
+                                        password=self._password(request))
+            elif operation in ('delete', 'password', 'quota', 'suspend', 'unsuspend',
+                               'alias-add', 'alias-delete', 'forward-add', 'forward-delete',
+                               'forward-only-enable', 'forward-only-disable',
+                               'discard-enable', 'discard-disable',
+                               'autoreply-set', 'autoreply-disable'):
+                accounts = self._json_cli('v-list-mail-accounts', username, domain)
+                if account not in accounts:
+                    raise Refused('Mail account does not belong to this domain.')
+                item = accounts[account]
+                if not isinstance(item, dict):
+                    raise Refused('Mail account details are unavailable.')
+                if operation == 'delete':
+                    self._confirm(request, account)
+                    self.runner('v-delete-mail-account', username, domain, account)
+                elif operation == 'password':
+                    self._run_with_password('v-change-mail-account-password', username, domain,
+                                            account, password=self._password(request))
+                elif operation == 'quota':
+                    quota = self._field(request, 'quota', re.compile(r'^(?:unlimited|[0-9]{1,8})$'))
+                    self.runner('v-change-mail-account-quota', username, domain, account, quota)
+                elif operation in ('suspend', 'unsuspend'):
+                    if (item.get('SUSPENDED') == 'yes') != (operation == 'unsuspend'):
+                        raise Refused('Mail account suspension state changed.')
+                    self.runner('v-' + operation + '-mail-account', username, domain, account)
+                elif operation == 'autoreply-set':
+                    message = request.get('message')
+                    if (not isinstance(message, str) or not (1 <= len(message) <= 4096)
+                            or message.startswith('-')
+                            or '\\' in message or any(ord(char) < 32 and char != '\n'
+                                                     for char in message)):
+                        raise Refused('Invalid auto-reply message.')
+                    # Hestia writes this argument using echo -e. Only our newline
+                    # escapes may reach that interpreter.
+                    self.runner('v-add-mail-account-autoreply', username, domain,
+                                account, message.replace('\n', r'\n'))
+                elif operation == 'autoreply-disable':
+                    if item.get('AUTOREPLY') != 'yes':
+                        raise Refused('Auto-reply is not enabled.')
+                    self._confirm(request, account)
+                    self.runner('v-delete-mail-account-autoreply', username, domain, account)
+                elif operation in ('forward-only-enable', 'forward-only-disable'):
+                    forwards = [address for address in item.get('FWD', '').split(',') if address]
+                    if operation == 'forward-only-enable':
+                        if not forwards or ':blackhole:' in forwards or item.get('FWD_ONLY') == 'yes':
+                            raise Refused('A normal forwarding address is required to enable forward-only.')
+                        self.runner('v-add-mail-account-fwd-only', username, domain, account)
+                    else:
+                        if item.get('FWD_ONLY') != 'yes':
+                            raise Refused('Forward-only is not enabled.')
+                        self.runner('v-delete-mail-account-fwd-only', username, domain, account)
+                elif operation in ('discard-enable', 'discard-disable'):
+                    forwards = [address for address in item.get('FWD', '').split(',') if address]
+                    if operation == 'discard-enable':
+                        if forwards or item.get('FWD_ONLY') == 'yes':
+                            raise Refused('Remove forwarding addresses and disable forward-only first.')
+                        self._confirm(request, account)
+                        self.runner('v-add-mail-account-forward', username, domain, account, ':blackhole:')
+                    else:
+                        if forwards != [':blackhole:']:
+                            raise Refused('Discard-all is not enabled.')
+                        self._confirm(request, account)
+                        self.runner('v-delete-mail-account-forward', username, domain, account, ':blackhole:')
+                elif operation.startswith('alias-'):
+                    alias = self._field(request, 'alias', LOCAL)
+                    aliases = item.get('ALIAS', '').split(',')
+                    if operation == 'alias-add':
+                        if alias in aliases:
+                            raise Refused('Mail alias already exists.')
+                        self.runner('v-add-mail-account-alias', username, domain, account, alias)
+                    else:
+                        if alias not in aliases:
+                            raise Refused('Mail alias does not belong to this account.')
+                        self._confirm(request, alias)
+                        self.runner('v-delete-mail-account-alias', username, domain, account, alias)
+                else:
+                    forward = request.get('forward')
+                    if (not isinstance(forward, str) or len(forward) > 254 or
+                            not re.fullmatch(r'[A-Za-z0-9._+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,63}', forward)):
+                        raise Refused('Invalid forwarding address.')
+                    forwards = item.get('FWD', '').split(',')
+                    if ':blackhole:' in forwards:
+                        raise Refused('Disable discard-all before editing forwarding addresses.')
+                    if operation == 'forward-add':
+                        if forward in forwards:
+                            raise Refused('Forwarding address already exists.')
+                        self.runner('v-add-mail-account-forward', username, domain, account, forward)
+                    else:
+                        if forward not in forwards:
+                            raise Refused('Forwarding address does not belong to this account.')
+                        if item.get('FWD_ONLY') == 'yes' and len([entry for entry in forwards if entry]) == 1:
+                            raise Refused('Disable forward-only before removing its last address.')
+                        self._confirm(request, forward)
+                        self.runner('v-delete-mail-account-forward', username, domain, account, forward)
+            else:
+                raise Refused('Unsupported mail account operation.')
+        elif kind == 'db':
+            database = self._field(request, 'database', DBNAME)
+            if operation == 'add':
+                dbuser = self._field(request, 'dbuser', DBNAME)
+                targets = {entry['value']: entry for entry in self._database_options()}
+                target_value = request.get('db_target')
+                target = targets.get(target_value) if isinstance(target_value, str) else None
+                if target is None:
+                    raise Refused('Database server is unavailable.')
+                charset = request.get('charset')
+                mysql_charsets = ('big5', 'dec8', 'cp850', 'hp8', 'koi8r', 'latin1',
+                                  'latin2', 'swe7', 'ascii', 'ujis', 'sjis', 'hebrew',
+                                  'tis620', 'euckr', 'koi8u', 'gb2312', 'greek',
+                                  'cp1250', 'gbk', 'latin5', 'armscii8', 'utf8',
+                                  'utf8mb4', 'ucs2', 'cp866', 'keybcs2', 'macce',
+                                  'macroman', 'cp852', 'latin7', 'cp1251', 'cp1256',
+                                  'cp1257', 'binary', 'geostd8', 'cp932', 'eucjpms')
+                allowed = mysql_charsets if target['type'] == 'mysql' else ('utf8',)
+                if charset not in allowed:
+                    raise Refused('Database charset is unavailable.')
+                secret = self._secret(self._password(request))
+                try:
+                    self.runner('v-add-database', username, database, dbuser, secret,
+                                target['type'], target['host'], charset)
+                finally:
+                    Path(secret).unlink(missing_ok=True)
+            elif operation in ('delete', 'suspend', 'unsuspend', 'password', 'change-user'):
+                item = self._resource(username, 'db', database)[database]
+                if operation == 'delete':
+                    self._confirm(request, database)
+                    self._database_export_reconcile()
+                    if self.db.execute("SELECT 1 FROM database_export_jobs WHERE customer=? AND database_name=? "
+                                       "AND status IN ('queued','running') LIMIT 1",
+                                       (username, database)).fetchone():
+                        raise Refused('Wait for the database export before deleting this database.')
+                    self.runner('v-delete-database', username, database)
+                elif operation in ('suspend', 'unsuspend'):
+                    if (item.get('SUSPENDED') == 'yes') != (operation == 'unsuspend'):
+                        raise Refused('Database suspension state changed.')
+                    self.runner('v-' + operation + '-database', username, database)
+                elif operation == 'password':
+                    self._run_with_password('v-change-database-password', username, database,
+                                            password=self._password(request))
+                else:
+                    dbuser = self._field(request, 'dbuser', DBNAME)
+                    if len(username + '_' + dbuser) > 32:
+                        raise Refused('Database username exceeds 32 characters.')
+                    self._run_with_password('v-change-database-user', username, database, dbuser,
+                                            password=self._password(request))
+            else:
+                raise Refused('Unsupported database operation.')
+        elif kind == 'backup':
+            if operation == 'create':
+                self.runner('v-schedule-user-backup', username)
+            elif operation == 'exclusions':
+                self._set_backup_exclusions(username, request)
+            elif operation in ('restore', 'restore-item', 'delete', 'fetch'):
+                backup, item = self._backup(username, request.get('backup'))
+                if operation == 'fetch':
+                    if not any(value in item.get('TYPE', '').split(',')
+                               for value in ('sftp', 'ftp', 'b2', 'rclone', 'google')):
+                        raise Refused('This backup has no supported remote copy.')
+                    self.runner('v-schedule-user-backup-download', username, backup)
+                elif operation in ('restore', 'restore-item'):
+                    if ('google' in item.get('TYPE', '').split(',') and
+                            not self._backup_cached(username, backup)):
+                        raise Refused('Fetch this backup before restoring it.')
+                    if operation == 'restore':
+                        self._confirm(request, backup)
+                        self.runner('v-schedule-user-restore', username, backup)
+                    else:
+                        component = self._field(request, 'component',
+                                                re.compile(r'^(?:web|dns|mail|db|cron|udir)$'))
+                        object_name = request.get('object')
+                        if object_name not in self._backup_components(username, backup)[component]:
+                            raise Refused('Component is not in this customer backup.')
+                        self._confirm(request, component + ':' + object_name)
+                        selected = ['no'] * 6
+                        selected[{'web': 0, 'dns': 1, 'mail': 2, 'db': 3,
+                                  'cron': 4, 'udir': 5}[component]] = (
+                                      'yes' if component == 'cron' else object_name)
+                        self.runner('v-schedule-user-restore', username, backup, *selected)
+                else:
+                    self._confirm(request, backup)
+                    self.runner('v-delete-user-backup', username, backup)
+            else:
+                raise Refused('Unsupported backup operation.')
+        else:
+            raise Refused('Unsupported resource operation.')
+        return dict(customer=username, kind=kind)
+
+    def _file_context(self, actor, request):
+        username = identifier(request.get('customer'), USER, 'customer')
+        self.customer(username, actor)
+        account = pwd.getpwnam(username)
+        ownership = self.db.execute('SELECT identity FROM customers WHERE username=? AND reseller=?',
+                                    (username, actor)).fetchone()
+        if ownership is None:
+            raise Refused('Customer access changed.')
+        expected = ownership['identity'].split(':')
+        home_fd = os.open(account.pw_dir, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW)
+        home_info = os.fstat(home_fd)
+        if [str(account.pw_uid), str(home_info.st_dev), str(home_info.st_ino)] != expected[:3]:
+            os.close(home_fd)
+            raise Refused('Customer account home changed.')
+        return username, account, home_fd
+
+    def files(self, actor, request, upload_source_fd=None, archive_job_id=None):
+        action = request.get('action')
+        allowed = ('fs-list', 'fs-search', 'fs-read', 'fs-write', 'fs-create', 'fs-mkdir', 'fs-delete', 'fs-delete-tree', 'fs-chmod',
+                   'fs-upload', 'fs-move', 'fs-copy', 'fs-archive-create', 'fs-archive-extract')
+        if action not in allowed and not (action == 'fs-archive-cleanup' and archive_job_id is not None):
+            raise Refused('Unknown file operation.')
+        if archive_job_id is not None:
+            identifier(archive_job_id, ARCHIVE_ID, 'archive job')
+            if action not in (*ARCHIVE_ACTIONS, 'fs-archive-cleanup'):
+                raise Refused('Invalid archive worker action.')
+        username, account, home_fd = self._file_context(actor, request)
+        worker_request = {'home_fd': home_fd, 'action': action, 'path': request.get('path'),
+                          'content': request.get('content'), 'confirm': request.get('confirm'),
+                          'destination': request.get('destination'), 'mode': request.get('mode'),
+                          'page': request.get('page', 0), 'query': request.get('query')}
+        if archive_job_id is not None:
+            worker_request['job_id'] = archive_job_id
+            worker_request['archive_action'] = request.get('archive_action')
+        upload_fd = None
+        if action == 'fs-upload':
+            if upload_source_fd is not None:
+                upload_fd = os.dup(upload_source_fd)
+            else:
+                upload_path = request.get('upload_path')
+                if not isinstance(upload_path, str) or not re.fullmatch(r'/tmp/php[A-Za-z0-9]{6,64}', upload_path):
+                    os.close(home_fd)
+                    raise Refused('Invalid uploaded file.')
+                try:
+                    upload_fd = os.open(upload_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+                    upload_info = os.fstat(upload_fd)
+                    if (not stat.S_ISREG(upload_info.st_mode) or upload_info.st_nlink != 1 or
+                        upload_info.st_uid != pwd.getpwnam('hestiaweb').pw_uid or
+                        upload_info.st_size > 1024 * 1024):
+                        raise Refused('Uploaded chunk is unavailable or too large.')
+                except Exception:
+                    if upload_fd is not None:
+                        os.close(upload_fd)
+                    os.close(home_fd)
+                    raise
+            worker_request['upload_fd'] = upload_fd
+
+        def drop_privileges():
+            os.initgroups(username, account.pw_gid)
+            os.setgid(account.pw_gid)
+            os.setuid(account.pw_uid)
+
+        if action.startswith('fs-archive-'):
+            worker_timeout = 600 if action == 'fs-archive-cleanup' else 3600
+        elif action == 'fs-search':
+            worker_timeout = 120
+        elif action in ('fs-upload', 'fs-copy', 'fs-delete-tree'):
+            worker_timeout = 600
+        else:
+            worker_timeout = 30
+        try:
+            command = ['/usr/bin/python3', '-I', str(Path(__file__).with_name('fs_worker.py'))]
+            if archive_job_id is not None:
+                command.extend(['--job', archive_job_id])
+            passed = [home_fd]
+            if upload_fd is not None:
+                passed.append(upload_fd)
+            if self.runtime_lock_fd is not None:
+                passed.append(self.runtime_lock_fd)
+            result = subprocess.run(command,
+                                    input=json.dumps(worker_request), text=True, capture_output=True,
+                                    timeout=worker_timeout,
+                                    check=False, preexec_fn=drop_privileges,
+                                    pass_fds=tuple(passed), cwd='/')
+        finally:
+            os.close(home_fd)
+            if upload_fd is not None:
+                os.close(upload_fd)
+        try:
+            data = json.loads(result.stdout)
+        except ValueError as exc:
+            raise Refused('File service did not return valid data.') from exc
+        if not isinstance(data, dict) or type(data.get('ok')) is not bool:
+            raise Refused('File service returned an unexpected response.')
+        if not data['ok']:
+            raise Refused(str(data.get('error', 'File operation failed.')))
+        return {key: value for key, value in data.items() if key != 'ok'}
+
+    def _archive_alive(self, row):
+        pid = row['pid']
+        if type(pid) is not int or pid < 2:
+            return False
+        try:
+            command = Path(f'/proc/{pid}/cmdline').read_bytes()
+        except OSError:
+            return False
+        return b'--archive-job\x00' + row['id'].encode('ascii') + b'\x00' in command
+
+    def _archive_worker_alive(self, row):
+        try:
+            expected_uid = int(row['identity'].split(':', 1)[0])
+        except (ValueError, KeyError):
+            return False
+        needle = b'fs_worker.py\x00--job\x00' + row['id'].encode('ascii') + b'\x00'
+        for path in Path('/proc').iterdir():
+            if not path.name.isdecimal():
+                continue
+            try:
+                if path.stat().st_uid == expected_uid and needle in (path / 'cmdline').read_bytes():
+                    return True
+            except OSError:
+                continue
+        return False
+
+    def _archive_cleanup(self, row):
+        current = self.db.execute('SELECT identity,reseller FROM customers WHERE username=?',
+                                  (row['customer'],)).fetchone()
+        if current is None or current['identity'] != row['identity']:
+            raise Refused('Archive staging needs administrator review after account change.')
+        return self.files(current['reseller'], dict(action='fs-archive-cleanup',
+                                                customer=row['customer'],
+                                                destination=row['destination'],
+                                                archive_action=row['action']),
+                          archive_job_id=row['id'])
+
+    def _archive_reconcile(self):
+        now = int(time.time())
+        rows = self.db.execute("SELECT * FROM archive_jobs WHERE status IN ('queued','running')").fetchall()
+        for row in rows:
+            missing = (row['status'] == 'queued' and now - row['created_at'] > 30) or (
+                row['status'] == 'running' and not self._archive_alive(row))
+            if missing:
+                if self._archive_worker_alive(row):
+                    continue
+                message = 'Archive worker stopped.'
+                try:
+                    self._archive_cleanup(row)
+                except (Refused, OSError, subprocess.TimeoutExpired):
+                    message = 'Archive worker stopped; staging needs administrator review.'
+                self.db.execute("UPDATE archive_jobs SET status='failed', message=?, updated_at=? WHERE id=? AND status=?",
+                                (message, now, row['id'], row['status']))
+
+    def _archive_busy(self, customer):
+        return self.db.execute("SELECT 1 FROM archive_jobs WHERE customer=? AND status IN ('queued','running') LIMIT 1",
+                               (customer,)).fetchone() is not None
+
+    def archive_start(self, actor, request):
+        action = request.get('action')
+        if action not in ARCHIVE_ACTIONS:
+            raise Refused('Unknown archive operation.')
+        customer = identifier(request.get('customer'), USER, 'customer')
+        path = file_path(request.get('path'))
+        destination = file_path(request.get('destination'))
+        _, _, home_fd = self._file_context(actor, request)
+        os.close(home_fd)
+        identity = self.db.execute('SELECT identity FROM customers WHERE username=? AND reseller=?',
+                                   (customer, actor)).fetchone()['identity']
+        job_id = secrets.token_hex(16)
+        now = int(time.time())
+        self.db.execute('BEGIN IMMEDIATE')
+        try:
+            self._archive_reconcile()
+            self.db.execute("DELETE FROM archive_jobs WHERE status IN ('done','failed') AND updated_at<?",
+                            (now - 86400,))
+            if self._archive_busy(customer):
+                raise Refused('This customer already has an archive job in progress.')
+            active = self.db.execute("SELECT COUNT(*) FROM archive_jobs WHERE status IN ('queued','running')").fetchone()[0]
+            if active >= 4:
+                raise Refused('Archive workers are busy. Try again shortly.')
+            self.db.execute('INSERT INTO archive_jobs VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
+                            (job_id, actor, customer, identity, action, path, destination,
+                             'queued', '', None, now, now))
+            self.db.execute('COMMIT')
+        except Exception:
+            self.db.execute('ROLLBACK')
+            raise
+        process = None
+        try:
+            process = subprocess.Popen(['/usr/bin/python3', '-I', str(ACTIVE / 'src/reseller.py'),
+                                        '--archive-job', job_id], stdin=subprocess.DEVNULL,
+                                       stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                       start_new_session=True, close_fds=True, cwd='/')
+            ready, _, _ = select.select([process.stdout], [], [], 10)
+            if not ready or process.stdout.readline() != b'READY\n':
+                raise Refused('Archive worker did not start.')
+            process.stdout.close()
+        except Exception as exc:
+            if process is not None:
+                process.terminate()
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait(timeout=5)
+            self.db.execute("UPDATE archive_jobs SET status='failed', message='Archive worker did not start.', updated_at=? WHERE id=?",
+                            (int(time.time()), job_id))
+            raise Refused('Archive worker did not start.') from exc
+        return dict(job_id=job_id, status='running')
+
+    def archive_jobs(self, actor, request):
+        customer = identifier(request.get('customer'), USER, 'customer')
+        self.customer(customer, actor)
+        identity = self.db.execute('SELECT identity FROM customers WHERE username=? AND reseller=?',
+                                   (customer, actor)).fetchone()['identity']
+        self._archive_reconcile()
+        rows = self.db.execute('SELECT id,action,path,destination,status,message,created_at,updated_at '
+                               'FROM archive_jobs WHERE reseller=? AND customer=? AND identity=? '
+                               'ORDER BY created_at DESC LIMIT 10', (actor, customer, identity)).fetchall()
+        return dict(customer=customer, jobs=[dict(row) for row in rows])
+
+    def run_archive_job(self, job_id):
+        job_id = identifier(job_id, ARCHIVE_ID, 'archive job')
+        self.db.execute('BEGIN IMMEDIATE')
+        try:
+            row = self.db.execute('SELECT * FROM archive_jobs WHERE id=? AND status=?',
+                                  (job_id, 'queued')).fetchone()
+            if row is None:
+                raise Refused('Archive job is unavailable.')
+            self.db.execute("UPDATE archive_jobs SET status='running', pid=?, updated_at=? WHERE id=?",
+                            (os.getpid(), int(time.time()), job_id))
+            self.db.execute('COMMIT')
+        except Exception:
+            self.db.execute('ROLLBACK')
+            raise
+        os.write(1, b'READY\n')
+        output = os.open('/dev/null', os.O_WRONLY)
+        try:
+            os.dup2(output, 1)
+        finally:
+            os.close(output)
+        status = 'done'
+        message = ''
+        try:
+            role, _ = self.actor(row['reseller'])
+            if role != 'reseller':
+                raise Refused('Reseller access changed.')
+            self.customer(row['customer'], row['reseller'])
+            identity = self.db.execute('SELECT identity FROM customers WHERE username=? AND reseller=?',
+                                       (row['customer'], row['reseller'])).fetchone()['identity']
+            if identity != row['identity']:
+                raise Refused('Customer access changed.')
+            self.files(row['reseller'], dict(action=row['action'], customer=row['customer'],
+                                             path=row['path'], destination=row['destination']),
+                       archive_job_id=job_id)
+        except Refused as exc:
+            status, message = 'failed', str(exc)
+        except (OSError, subprocess.TimeoutExpired, sqlite3.Error):
+            status, message = 'failed', 'Archive operation failed.'
+        if status == 'failed':
+            try:
+                self._archive_cleanup(row)
+            except (Refused, OSError, subprocess.TimeoutExpired):
+                message += ' Staging needs administrator review.'
+        self.db.execute('UPDATE archive_jobs SET status=?, message=?, updated_at=? WHERE id=? AND status=?',
+                        (status, message, int(time.time()), job_id, 'running'))
+        return 0
+
+    def upload_chunk(self, actor, request):
+        upload_id = identifier(request.get('upload_id'), re.compile(r'^[a-f0-9]{32}$'), 'upload ID')
+        customer = identifier(request.get('customer'), USER, 'customer')
+        path = file_path(request.get('path'))
+        size = request.get('size')
+        offset = request.get('offset')
+        if type(size) is not int or not 1 <= size <= 4 * 1024 ** 3 or type(offset) is not int or offset < 0:
+            raise Refused('Invalid upload size or offset.')
+        self.customer(customer, actor)
+        identity = self.db.execute('SELECT identity FROM customers WHERE username=? AND reseller=?',
+                                   (customer, actor)).fetchone()['identity']
+        upload_path = request.get('upload_path')
+        if not isinstance(upload_path, str) or not re.fullmatch(r'/tmp/php[A-Za-z0-9]{6,64}', upload_path):
+            raise Refused('Invalid uploaded chunk.')
+        chunk_fd = os.open(upload_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        try:
+            info = os.fstat(chunk_fd)
+            if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or
+                info.st_uid != pwd.getpwnam('hestiaweb').pw_uid or
+                not 0 < info.st_size <= 1024 * 1024 or offset + info.st_size > size):
+                raise Refused('Uploaded chunk is unavailable or too large.')
+            folder = self.state / 'uploads'
+            if folder.is_symlink():
+                raise Refused('Invalid upload state directory.')
+            folder.mkdir(mode=0o700, exist_ok=True)
+            os.chmod(folder, 0o700)
+            stage_path = folder / upload_id
+            self.db.execute('BEGIN IMMEDIATE')
+            try:
+                stale = self.db.execute('SELECT id FROM uploads WHERE created_at<?',
+                                        (int(time.time()) - 3600,)).fetchall()
+                for row in stale:
+                    (folder / row['id']).unlink(missing_ok=True)
+                self.db.execute('DELETE FROM uploads WHERE created_at<?', (int(time.time()) - 3600,))
+                self.db.execute('COMMIT')
+            except Exception:
+                self.db.execute('ROLLBACK')
+                raise
+            self.db.execute('BEGIN IMMEDIATE')
+            new_upload = False
+            row = None
+            try:
+                row = self.db.execute('SELECT * FROM uploads WHERE id=?', (upload_id,)).fetchone()
+                if row is None:
+                    active = self.db.execute('SELECT COUNT(*), COALESCE(SUM(size),0) FROM uploads').fetchone()
+                    if offset != 0 or active[0] >= 8 or active[1] + size > 8 * 1024 ** 3:
+                        raise Refused('Upload slot unavailable.')
+                    stage_fd = os.open(stage_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+                    os.close(stage_fd)
+                    new_upload = True
+                    self.db.execute('INSERT INTO uploads VALUES (?,?,?,?,?,?,?,?)',
+                                    (upload_id, actor, customer, identity, request['path'], size, 0, int(time.time())))
+                    received = 0
+                else:
+                    if (row['reseller'], row['customer'], row['identity'], row['path'], row['size']) != (actor, customer, identity, request['path'], size):
+                        raise Refused('Upload ownership changed.')
+                    received = row['received']
+                if offset != received:
+                    raise Refused('Upload offset changed.')
+                available = os.statvfs(folder)
+                if available.f_bavail * available.f_frsize < info.st_size + 256 * 1024 ** 2:
+                    raise Refused('Insufficient temporary upload space.')
+                stage_fd = os.open(stage_path, os.O_WRONLY | os.O_NOFOLLOW)
+                try:
+                    stage_info = os.fstat(stage_fd)
+                    if (not stat.S_ISREG(stage_info.st_mode) or stage_info.st_uid != 0 or
+                        stage_info.st_nlink != 1 or stage_info.st_size != received):
+                        raise Refused('Upload state changed.')
+                    os.lseek(stage_fd, received, os.SEEK_SET)
+                    while True:
+                        block = os.read(chunk_fd, 1024 * 1024)
+                        if not block:
+                            break
+                        while block:
+                            block = block[os.write(stage_fd, block):]
+                    os.fsync(stage_fd)
+                finally:
+                    os.close(stage_fd)
+                received += info.st_size
+                self.db.execute('UPDATE uploads SET received=?, created_at=? WHERE id=?',
+                                (received, int(time.time()), upload_id))
+                if received == size:
+                    stage_fd = os.open(stage_path, os.O_RDONLY | os.O_NOFOLLOW)
+                    try:
+                        self.files(actor, {'action': 'fs-upload', 'customer': customer,
+                                           'path': request['path']}, upload_source_fd=stage_fd)
+                    finally:
+                        os.close(stage_fd)
+                        stage_path.unlink(missing_ok=True)
+                        self.db.execute('DELETE FROM uploads WHERE id=?', (upload_id,))
+                self.db.execute('COMMIT')
+                return dict(received=received, complete=received == size)
+            except Exception:
+                self.db.execute('ROLLBACK')
+                if new_upload:
+                    stage_path.unlink(missing_ok=True)
+                elif row is not None and stage_path.exists():
+                    repair_fd = os.open(stage_path, os.O_WRONLY | os.O_NOFOLLOW)
+                    try:
+                        repair = os.fstat(repair_fd)
+                        if stat.S_ISREG(repair.st_mode) and repair.st_uid == 0 and repair.st_nlink == 1:
+                            os.ftruncate(repair_fd, row['received'])
+                    finally:
+                        os.close(repair_fd)
+                elif row is not None:
+                    self.db.execute('DELETE FROM uploads WHERE id=?', (upload_id,))
+                raise
+        finally:
+            os.close(chunk_fd)
+
+    def download(self, request):
+        if not isinstance(request, dict) or request.get('action') != 'fs-download':
+            raise Refused('Invalid download request.')
+        actor = identifier(request.get('actor'), USER, 'actor')
+        role, _ = self.actor(actor)
+        if role != 'reseller':
+            raise Refused('Reseller access required.')
+        username, account, home_fd = self._file_context(actor, request)
+
+        def drop_privileges():
+            os.initgroups(username, account.pw_gid)
+            os.setgid(account.pw_gid)
+            os.setuid(account.pw_uid)
+
+        worker_request = dict(action='fs-download', path=request.get('path'),
+                              range=request.get('range'), preview=request.get('preview', False),
+                              home_fd=home_fd)
+        try:
+            passed = (home_fd,) if self.runtime_lock_fd is None else (home_fd, self.runtime_lock_fd)
+            result = subprocess.run(['/usr/bin/python3', '-I', str(Path(__file__).with_name('fs_worker.py')),
+                                     '--download'], input=json.dumps(worker_request), text=True,
+                                    stdout=sys.stdout.buffer, stderr=subprocess.DEVNULL, timeout=300,
+                                    check=False, preexec_fn=drop_privileges, pass_fds=passed, cwd='/')
+        finally:
+            os.close(home_fd)
+        return result.returncode
+
+    def backup_download(self, request):
+        if not isinstance(request, dict) or request.get('action') != 'backup-download':
+            raise Refused('Invalid backup download request.')
+        actor = identifier(request.get('actor'), USER, 'actor')
+        role, _ = self.actor(actor)
+        if role != 'reseller':
+            raise Refused('Reseller access required.')
+        username = identifier(request.get('customer'), USER, 'customer')
+        self.customer(username, actor)
+        backup, _ = self._backup(username, request.get('backup'))
+        folder = self._backup_folder()
+        folder_fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        try:
+            try:
+                file_fd = os.open(backup, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC,
+                                  dir_fd=folder_fd)
+            except FileNotFoundError as exc:
+                raise Refused('Fetch this backup before downloading it.') from exc
+            try:
+                info = os.fstat(file_fd)
+                if not stat.S_ISREG(info.st_mode):
+                    raise Refused('Backup is not a regular file.')
+                offset, length = download_range(request.get('range'), info.st_size)
+                sys.stdout.buffer.write(json.dumps(dict(ok=True, size=length, offset=offset,
+                                                        total_size=info.st_size)).encode('utf-8') + b'\n')
+                sys.stdout.buffer.flush()
+                os.lseek(file_fd, offset, os.SEEK_SET)
+                remaining = length
+                while remaining:
+                    block = os.read(file_fd, min(1024 * 1024, remaining))
+                    if not block:
+                        raise Refused('Backup changed during download.')
+                    sys.stdout.buffer.write(block)
+                    remaining -= len(block)
+                sys.stdout.buffer.flush()
+            finally:
+                os.close(file_fd)
+        finally:
+            os.close(folder_fd)
+        return 0
+
+    def _database_export_dir(self):
+        path = self.state / 'database-exports'
+        if path.is_symlink():
+            raise Refused('Database export storage is unavailable.')
+        path.mkdir(mode=0o700, exist_ok=True)
+        info = path.stat()
+        if not stat.S_ISDIR(info.st_mode) or (os.name == 'posix' and info.st_uid != 0):
+            raise Refused('Database export storage is unavailable.')
+        os.chmod(path, 0o700)
+        return path
+
+    def _database_export_path(self, job_id, suffix):
+        identifier(job_id, ARCHIVE_ID, 'database export job')
+        return self._database_export_dir() / (job_id + suffix)
+
+    def _database_backup_location(self, folder=None):
+        path = Path(folder if folder is not None else self._backup_folder())
+        if not path.is_absolute() or path.is_symlink():
+            raise Refused('Database backup location is unavailable.')
+        if os.name != 'posix':
+            if not path.is_dir():
+                raise Refused('Database backup location is unavailable.')
+            return path
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISDIR(info.st_mode) or (os.name == 'posix' and info.st_uid != 0):
+                raise Refused('Database backup location is unavailable.')
+        finally:
+            os.close(fd)
+        return path
+
+    def _require_database_mount_namespace(self):
+        if os.name != 'posix':
+            return
+        if not Path('/usr/bin/unshare').is_file() or not Path('/usr/bin/mount').is_file():
+            raise Refused('SQL export requires private mount namespace support.')
+        try:
+            result = subprocess.run(['/usr/bin/unshare', '--mount', '--propagation',
+                                     'private', '/bin/true'], stdin=subprocess.DEVNULL,
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                    timeout=5, check=False)
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise Refused('SQL export requires private mount namespace support.') from exc
+        if result.returncode:
+            raise Refused('SQL export requires private mount namespace support.')
+
+    def _database_native_stage(self, row, create=False):
+        folder = row['backup_folder']
+        if not folder:
+            return None
+        backup = self._database_backup_location(folder)
+        job_id = identifier(row['id'], ARCHIVE_ID, 'database export job')
+        path = backup / ('.reseller-for-hestia-db-' + job_id)
+        if create:
+            path.mkdir(mode=0o700)
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            return None
+        if (not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or
+                stat.S_IMODE(info.st_mode) != 0o700 or os.path.ismount(path)):
+            raise Refused('Native database staging needs administrator review.')
+        return path
+
+    def _database_native_cleanup(self, row):
+        path = self._database_native_stage(row)
+        if path is not None:
+            shutil.rmtree(path)
+
+    def _database_export_lock_busy(self, job_id):
+        path = self._database_export_path(job_id, '.lock')
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        except FileNotFoundError:
+            return False
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or (os.name == 'posix' and info.st_uid != 0):
+                raise Refused('Database export lock needs administrator review.')
+            if os.name == 'posix':
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    return True
+            return False
+        finally:
+            os.close(fd)
+
+    def _database_export_cleanup(self, job_id, include_lock=True):
+        row = self.db.execute('SELECT id,backup_folder FROM database_export_jobs WHERE id=?',
+                              (job_id,)).fetchone()
+        if row is not None:
+            self._database_native_cleanup(row)
+        for suffix in ('.part', '.sql.gz', '.lock') if include_lock else ('.part', '.sql.gz'):
+            path = self._database_export_path(job_id, suffix)
+            try:
+                info = path.lstat()
+            except FileNotFoundError:
+                continue
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or (os.name == 'posix' and info.st_uid != 0):
+                raise Refused('Database export staging needs administrator review.')
+            path.unlink()
+
+    def _database_export_reconcile(self):
+        now = int(time.time())
+        for row in self.db.execute("SELECT * FROM database_export_jobs WHERE status IN ('queued','running')").fetchall():
+            if row['status'] == 'queued' and now - row['created_at'] <= 30:
+                continue
+            if row['status'] == 'running' and self._database_export_lock_busy(row['id']):
+                continue
+            message = 'Database export worker stopped.'
+            try:
+                self._database_export_cleanup(row['id'])
+            except (Refused, OSError):
+                message += ' Staging needs administrator review.'
+            self.db.execute("UPDATE database_export_jobs SET status='failed', message=?, updated_at=? WHERE id=? AND status=?",
+                            (message, now, row['id'], row['status']))
+        for row in self.db.execute("SELECT id,status FROM database_export_jobs WHERE status IN ('done','failed') AND updated_at<?",
+                                   (now - 3600,)).fetchall():
+            try:
+                self._database_export_cleanup(row['id'])
+            except (Refused, OSError):
+                continue
+            self.db.execute('DELETE FROM database_export_jobs WHERE id=?', (row['id'],))
+
+    def _database_export_busy(self, customer):
+        return self.db.execute("SELECT 1 FROM database_export_jobs WHERE customer=? AND status IN ('queued','running') LIMIT 1",
+                               (customer,)).fetchone() is not None
+
+    def database_export_start(self, actor, request):
+        customer = identifier(request.get('customer'), USER, 'customer')
+        self.customer(customer, actor)
+        database = identifier(request.get('database'), DBNAME, 'database')
+        item = self._resource(customer, 'db', database)[database]
+        db_type = item.get('TYPE') if isinstance(item, dict) else None
+        if db_type not in ('mysql', 'pgsql'):
+            raise Refused('Database is unavailable for export.')
+        self._require_database_mount_namespace()
+        backup_folder = str(self._database_backup_location())
+        identity = self.db.execute('SELECT identity FROM customers WHERE username=? AND reseller=?',
+                                   (customer, actor)).fetchone()['identity']
+        job_id = secrets.token_hex(16)
+        now = int(time.time())
+        self.db.execute('BEGIN IMMEDIATE')
+        try:
+            self._database_export_reconcile()
+            self.customer(customer, actor)
+            if self.db.execute('SELECT identity FROM customers WHERE username=? AND reseller=?',
+                               (customer, actor)).fetchone()['identity'] != identity:
+                raise Refused('Customer access changed before database export.')
+            if self._database_export_busy(customer):
+                raise Refused('This customer already has a database export in progress.')
+            active = self.db.execute("SELECT COUNT(*) FROM database_export_jobs WHERE status IN ('queued','running')").fetchone()[0]
+            if active >= 4:
+                raise Refused('Database export workers are busy. Try again shortly.')
+            self.db.execute('INSERT INTO database_export_jobs VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
+                            (job_id, actor, customer, identity, database, db_type,
+                             'queued', '', None, now, now, backup_folder))
+            self.db.execute('COMMIT')
+        except Exception:
+            self.db.execute('ROLLBACK')
+            raise
+        process = None
+        try:
+            process = subprocess.Popen(['/usr/bin/python3', '-I', str(ACTIVE / 'src/reseller.py'),
+                                        '--database-export-job', job_id], stdin=subprocess.DEVNULL,
+                                       stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                       start_new_session=True, close_fds=True, cwd='/')
+            ready, _, _ = select.select([process.stdout], [], [], 10)
+            if not ready or process.stdout.readline() != b'READY\n':
+                raise Refused('Database export worker did not start.')
+            process.stdout.close()
+        except Exception as exc:
+            if process is not None:
+                process.terminate()
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait(timeout=5)
+            self.db.execute("UPDATE database_export_jobs SET status='failed', message='Database export worker did not start.', updated_at=? WHERE id=?",
+                            (int(time.time()), job_id))
+            raise Refused('Database export worker did not start.') from exc
+        return dict(job_id=job_id, status='running')
+
+    def database_exports(self, actor, request):
+        customer = identifier(request.get('customer'), USER, 'customer')
+        self.customer(customer, actor)
+        self._database_export_reconcile()
+        identity = self.db.execute('SELECT identity FROM customers WHERE username=? AND reseller=?',
+                                   (customer, actor)).fetchone()['identity']
+        rows = self.db.execute('SELECT id,database_name,status,message,created_at,updated_at '
+                               'FROM database_export_jobs WHERE reseller=? AND customer=? AND identity=? '
+                               'ORDER BY created_at DESC LIMIT 10', (actor, customer, identity)).fetchall()
+        return dict(customer=customer, jobs=[dict(row) for row in rows])
+
+    def run_database_export_job(self, job_id):
+        job_id = identifier(job_id, ARCHIVE_ID, 'database export job')
+        lock_path = self._database_export_path(job_id, '.lock')
+        lock_fd = os.open(lock_path, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        try:
+            if os.name == 'posix':
+                fcntl.flock(lock_fd, fcntl.LOCK_EX)
+            self.db.execute('BEGIN IMMEDIATE')
+            try:
+                row = self.db.execute('SELECT * FROM database_export_jobs WHERE id=? AND status=?',
+                                      (job_id, 'queued')).fetchone()
+                if row is None:
+                    raise Refused('Database export job is unavailable.')
+                self.db.execute("UPDATE database_export_jobs SET status='running', pid=?, updated_at=? WHERE id=?",
+                                (os.getpid(), int(time.time()), job_id))
+                self.db.execute('COMMIT')
+            except Exception:
+                self.db.execute('ROLLBACK')
+                raise
+            os.write(1, b'READY\n')
+            output = os.open('/dev/null', os.O_WRONLY)
+            try:
+                os.dup2(output, 1)
+            finally:
+                os.close(output)
+            part = self._database_export_path(job_id, '.part')
+            status, message = 'done', ''
+            native = None
+            try:
+                role, _ = self.actor(row['reseller'])
+                if role != 'reseller':
+                    raise Refused('Reseller access changed.')
+                self.customer(row['customer'], row['reseller'])
+                item = self._resource(row['customer'], 'db', row['database_name'])[row['database_name']]
+                if item.get('TYPE') != row['db_type']:
+                    raise Refused('Database type changed during export.')
+                if str(self._database_backup_location()) != row['backup_folder']:
+                    raise Refused('Hestia backup location changed during export.')
+                native_stage = self._database_native_stage(row, create=True)
+                if native_stage is None:
+                    raise Refused('Native database staging is unavailable.')
+                fd = os.open(part, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+                try:
+                    inherited = tuple(fd for fd in (self.runtime_lock_fd, lock_fd) if fd is not None)
+                    native = subprocess.Popen(['/usr/bin/unshare', '--mount', '--propagation', 'private',
+                                               '/usr/bin/python3', '-I',
+                                               str(Path(__file__).with_name('dump_isolated.py')),
+                                               row['backup_folder'], str(native_stage),
+                                               str(self.hestia / 'bin/v-dump-database'),
+                                               row['customer'], row['database_name']],
+                                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                              stderr=subprocess.DEVNULL, pass_fds=inherited,
+                                              start_new_session=True, cwd='/')
+                    size = 0
+                    too_large = False
+                    with native.stdout:
+                        while True:
+                            chunk = native.stdout.read(1024 * 1024)
+                            if not chunk:
+                                break
+                            if size + len(chunk) > 4 * 1024 ** 3:
+                                too_large = True
+                                continue
+                            view = memoryview(chunk)
+                            while view:
+                                written = os.write(fd, view)
+                                view = view[written:]
+                            size += len(chunk)
+                    os.lseek(fd, 0, os.SEEK_SET)
+                    if native.wait() != 0 or too_large or size < 2 or os.read(fd, 2) != b'\x1f\x8b':
+                        raise Refused('Native database export failed or exceeded 4 GiB.')
+                    os.fsync(fd)
+                finally:
+                    os.close(fd)
+                try:
+                    with gzip.open(part, 'rb') as exported:
+                        expanded = 0
+                        while block := exported.read(1024 * 1024):
+                            expanded += len(block)
+                            if expanded > 64 * 1024 ** 3:
+                                raise Refused('Database export exceeds the verification limit.')
+                except (EOFError, gzip.BadGzipFile, OSError) as exc:
+                    raise Refused('Native database export is incomplete.') from exc
+                self._database_native_cleanup(row)
+                self.customer(row['customer'], row['reseller'])
+                item = self._resource(row['customer'], 'db', row['database_name'])[row['database_name']]
+                if item.get('TYPE') != row['db_type']:
+                    raise Refused('Database type changed during export.')
+                os.replace(part, self._database_export_path(job_id, '.sql.gz'))
+            except Refused as exc:
+                status, message = 'failed', str(exc)
+            except (OSError, sqlite3.Error, subprocess.SubprocessError):
+                status, message = 'failed', 'Database export failed.'
+            if native is not None and native.poll() is None:
+                native.stdout.close()
+                native.wait()
+            if status == 'failed':
+                try:
+                    self._database_export_cleanup(job_id, include_lock=False)
+                except (Refused, OSError):
+                    message += ' Staging needs administrator review.'
+            self.db.execute('UPDATE database_export_jobs SET status=?, message=?, updated_at=? WHERE id=? AND status=?',
+                            (status, message, int(time.time()), job_id, 'running'))
+            return 0
+        finally:
+            os.close(lock_fd)
+
+    def database_download(self, request):
+        if not isinstance(request, dict) or request.get('action') != 'database-download':
+            raise Refused('Invalid database download request.')
+        actor = identifier(request.get('actor'), USER, 'actor')
+        role, _ = self.actor(actor)
+        if role != 'reseller':
+            raise Refused('Reseller access required.')
+        username = identifier(request.get('customer'), USER, 'customer')
+        self.customer(username, actor)
+        job_id = identifier(request.get('job_id'), ARCHIVE_ID, 'database export job')
+        row = self.db.execute('SELECT * FROM database_export_jobs WHERE id=? AND reseller=? AND customer=? AND status=?',
+                              (job_id, actor, username, 'done')).fetchone()
+        if row is None or row['identity'] != self.account(username, 'user')[0]:
+            raise Refused('Database export is unavailable.')
+        folder = self._database_export_dir()
+        name = job_id + '.sql.gz'
+        folder_fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        try:
+            file_fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=folder_fd)
+            try:
+                info = os.fstat(file_fd)
+                if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_nlink != 1:
+                    raise Refused('Database export file is unavailable.')
+                if os.read(file_fd, 2) != b'\x1f\x8b':
+                    raise Refused('Database export file is invalid.')
+                offset, length = download_range(request.get('range'), info.st_size)
+                os.lseek(file_fd, offset, os.SEEK_SET)
+                filename = row['database_name'] + '.sql.gz'
+                sys.stdout.buffer.write(json.dumps(dict(ok=True, size=length, offset=offset,
+                                                        total_size=info.st_size,
+                                                        filename=filename)).encode('utf-8') + b'\n')
+                sys.stdout.buffer.flush()
+                remaining = length
+                while remaining:
+                    block = os.read(file_fd, min(1024 * 1024, remaining))
+                    if not block:
+                        raise Refused('Database export changed during download.')
+                    sys.stdout.buffer.write(block)
+                    remaining -= len(block)
+                sys.stdout.buffer.flush()
+            finally:
+                os.close(file_fd)
+        finally:
+            os.close(folder_fd)
+        return 0
+
+    def _confirm(self, request, expected):
+        if request.get('confirm') != expected:
+            raise Refused('Deletion confirmation does not match.')
+
+    def profile(self, actor, request):
+        username = identifier(request.get('customer'), USER, 'customer')
+        self.customer(username, actor)
+        action = request.get('action')
+        if action == 'account-view':
+            data = self._json_cli('v-list-user', username).get(username)
+            if not isinstance(data, dict):
+                raise Refused('Customer profile is unavailable.')
+            public = {key: data.get(key, '') for key in ('NAME', 'CONTACT', 'PACKAGE', 'SUSPENDED',
+                       'WEB_DOMAINS', 'DNS_DOMAINS', 'MAIL_DOMAINS', 'DATABASES', 'CRON_JOBS', 'BACKUPS',
+                       'U_DISK', 'U_BANDWIDTH', 'LANGUAGE', 'THEME', 'PREF_UI_SORT')}
+            public['LOGIN_USE_IPLIST'] = 'yes' if data.get('LOGIN_USE_IPLIST') == 'yes' else 'no'
+            raw_ips = data.get('LOGIN_ALLOW_IPS')
+            public['LOGIN_ALLOW_IPS'] = (raw_ips if isinstance(raw_ips, str) and
+                                         len(raw_ips) < 400 and
+                                         re.fullmatch(r'[0-9., ]*', raw_ips) else '')
+            public['TWOFA_ENABLED'] = bool(data.get('TWOFA'))
+            return dict(customer=username, profile=public,
+                        languages=self._options_cli('v-list-sys-languages'),
+                        themes=self._options_cli('v-list-sys-themes'))
+        if action != 'account-change':
+            raise Refused('Unknown account operation.')
+        operation = request.get('operation')
+        if operation == 'email':
+            email = request.get('email')
+            if not isinstance(email, str) or len(email) > 254 or not re.fullmatch(r'[^\s@]+@[^\s@]+\.[^\s@]+', email):
+                raise Refused('Invalid email address.')
+            self.runner('v-change-user-contact', username, email)
+        elif operation == 'name':
+            name = request.get('name')
+            if not isinstance(name, str) or not (1 <= len(name) <= 100) or any(ord(c) < 32 for c in name):
+                raise Refused('Invalid display name.')
+            self.runner('v-change-user-name', username, name)
+        elif operation == 'password':
+            self._run_with_password('v-change-user-password', username, password=self._password(request))
+        elif operation in ('language', 'theme'):
+            value = self._field(request, operation, re.compile(r'^[a-z0-9-]{1,32}$'))
+            command = 'v-list-sys-languages' if operation == 'language' else 'v-list-sys-themes'
+            if value not in self._options_cli(command):
+                raise Refused('Hestia account option is unavailable.')
+            self.runner('v-change-user-' + operation, username, value)
+        elif operation == 'sort-order':
+            value = request.get('sort_order')
+            if value not in ('date', 'name'):
+                raise Refused('Invalid customer list sort order.')
+            self.runner('v-change-user-sort-order', username, value)
+        elif operation == 'login-ips':
+            enabled = request.get('enabled')
+            if enabled not in ('yes', 'no'):
+                raise Refused('Invalid login IP setting.')
+            raw = request.get('login_ips', '')
+            if not isinstance(raw, str) or len(raw) >= 400:
+                raise Refused('Invalid login IP list.')
+            if enabled == 'yes':
+                entries = [part.strip() for part in raw.split(',')]
+                if not 1 <= len(entries) <= 32 or any(not part for part in entries):
+                    raise Refused('Enter one to 32 individual IP addresses.')
+                try:
+                    parsed = [str(ipaddress.IPv4Address(part)) for part in entries]
+                except ValueError as exc:
+                    raise Refused('Use individual IPv4 addresses, without ranges.') from exc
+                if len(parsed) != len(set(parsed)):
+                    raise Refused('Login IP addresses must be unique.')
+                if len(','.join(parsed)) >= 400:
+                    raise Refused('Login IP list is too long for Hestia.')
+                self.runner('v-change-user-config-value', username,
+                            'LOGIN_ALLOW_IPS', ','.join(parsed))
+                self.runner('v-change-user-config-value', username,
+                            'LOGIN_USE_IPLIST', 'yes')
+            else:
+                self.runner('v-change-user-config-value', username,
+                            'LOGIN_USE_IPLIST', 'no')
+                self.runner('v-change-user-config-value', username,
+                            'LOGIN_ALLOW_IPS', '')
+        elif operation in ('twofa-enable', 'twofa-show', 'twofa-disable'):
+            details = self._json_cli('v-list-user', username).get(username)
+            if not isinstance(details, dict):
+                raise Refused('Customer 2FA state is unavailable.')
+            active = bool(details.get('TWOFA'))
+            if operation == 'twofa-enable':
+                if active:
+                    raise Refused('Customer 2FA is already enabled.')
+                self.runner('v-add-user-2fa', username)
+                details = self._json_cli('v-list-user', username).get(username)
+            elif operation == 'twofa-disable':
+                if not active:
+                    raise Refused('Customer 2FA is not enabled.')
+                self._confirm(request, username)
+                self.runner('v-delete-user-2fa', username)
+                return dict(customer=username)
+            elif not active:
+                raise Refused('Customer 2FA is not enabled.')
+            if not isinstance(details, dict):
+                raise Refused('Customer 2FA setup is unavailable.')
+            secret, qrcode = details.get('TWOFA'), details.get('QRCODE')
+            if (not isinstance(secret, str) or not re.fullmatch(r'[A-Z2-7]{16,128}', secret)
+                    or not isinstance(qrcode, str) or len(qrcode) > 131072
+                    or not re.fullmatch(r'data:image/(?:svg\+xml|png);base64,[A-Za-z0-9+/=]+', qrcode)):
+                raise Refused('Customer 2FA setup is unavailable.')
+            return dict(customer=username, twofa_setup=dict(secret=secret, qrcode=qrcode))
+        else:
+            raise Refused('Unsupported account operation.')
+        return dict(customer=username)
+
+    def api_keys(self, actor, request):
+        username = identifier(request.get('customer'), USER, 'customer')
+        self.customer(username, actor)
+        action = request.get('action')
+        config = self._json_cli('v-list-sys-config').get('config')
+        if not isinstance(config, dict):
+            raise Refused('Hestia API configuration is unavailable.')
+        try:
+            available = int(config.get('API_SYSTEM', 0)) >= 2
+        except (TypeError, ValueError) as exc:
+            raise Refused('Hestia API configuration is unavailable.') from exc
+        if not available:
+            if action == 'api-list':
+                return dict(customer=username, available=False, keys={}, permissions=[])
+            raise Refused('Customer API access is disabled by the Hestia administrator.')
+        apis = self._json_cli('v-list-apis')
+        permissions = sorted(name for name, item in apis.items()
+                             if isinstance(name, str) and
+                             re.fullmatch(r'[a-z][a-z0-9-]{0,63}', name) and
+                             isinstance(item, dict) and item.get('ROLE') == 'user')
+        if action == 'api-list':
+            rows = self._json_cli('v-list-access-keys', username)
+            if len(rows) > 200:
+                raise Refused('Too many customer access keys.')
+            keys = {}
+            for key_id, item in rows.items():
+                if (not isinstance(key_id, str) or not re.fullmatch(r'[A-Za-z0-9]{20}', key_id)
+                        or not isinstance(item, dict) or item.get('USER') != username):
+                    raise Refused('Unexpected customer access key list.')
+                selected = item.get('PERMISSIONS')
+                if (not isinstance(selected, list) or len(selected) > 32 or
+                        not all(isinstance(value, str) and
+                                re.fullmatch(r'[a-z][a-z0-9-]{0,63}', value)
+                                for value in selected)):
+                    raise Refused('Unexpected customer access key permissions.')
+                keys[key_id] = dict(permissions=selected,
+                                    comment=item.get('COMMENT', '') if isinstance(item.get('COMMENT'), str) else '',
+                                    date=item.get('DATE', '') if isinstance(item.get('DATE'), str) else '')
+            return dict(customer=username, available=True, keys=keys, permissions=permissions)
+        if action == 'api-create':
+            selected = request.get('api_permissions')
+            if (not isinstance(selected, list) or not 1 <= len(selected) <= 16 or
+                    not all(isinstance(value, str) and value in permissions for value in selected)
+                    or len(selected) != len(set(selected))):
+                raise Refused('Select one or more available customer API permissions.')
+            comment = request.get('api_comment', '')
+            if (not isinstance(comment, str) or
+                    (comment and not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9 ._-]{0,64}[A-Za-z0-9]', comment))):
+                raise Refused('Invalid access key comment.')
+            detail = self._json_cli('v-add-access-key', username, ','.join(selected), comment)
+        elif action in ('api-show', 'api-delete'):
+            key_id = self._field(request, 'access_key', re.compile(r'^[A-Za-z0-9]{20}$'))
+            rows = self._json_cli('v-list-access-keys', username)
+            if key_id not in rows or not isinstance(rows[key_id], dict) or rows[key_id].get('USER') != username:
+                raise Refused('Access key does not belong to this customer.')
+            detail = self._json_cli('v-list-access-key', key_id)
+            if detail.get('USER') != username or detail.get('ACCESS_KEY_ID') != key_id:
+                raise Refused('Access key ownership changed.')
+            if action == 'api-delete':
+                self._confirm(request, key_id)
+                self.runner('v-delete-access-key', key_id)
+                return dict(customer=username)
+        else:
+            raise Refused('Unknown customer API action.')
+        key_id = detail.get('ACCESS_KEY_ID')
+        secret = detail.get('SECRET_ACCESS_KEY')
+        if (detail.get('USER') != username or not isinstance(key_id, str) or
+                not re.fullmatch(r'[A-Za-z0-9]{20}', key_id) or
+                not isinstance(secret, str) or
+                not re.fullmatch(r'[A-Za-z0-9_=-]{40}', secret)):
+            raise Refused('Customer access key details are unavailable.')
+        return dict(customer=username, api_secret=dict(id=key_id, secret=secret))
+
+    def _ssh_list(self, username):
+        raw = self.runner('v-list-user-ssh-key', username, 'plain')
+        if not isinstance(raw, str) or len(raw.encode('utf-8')) > 128 * 1024:
+            raise Refused('SSH key list is unavailable or too large.')
+        keys = []
+        for line in raw.splitlines():
+            if '\t' not in line or len(keys) >= 100:
+                raise Refused('Unexpected Hestia SSH key list.')
+            key_id, fingerprint = line.split('\t', 1)
+            if (not key_id or len(key_id) > 200 or any(ord(char) < 32 for char in key_id)
+                    or not re.fullmatch(r'(?:SHA256|MD5):[A-Za-z0-9+/=:]{16,256}', fingerprint)):
+                raise Refused('Unexpected Hestia SSH key entry.')
+            keys.append(dict(id=key_id, fingerprint=fingerprint))
+        return keys
+
+    def ssh_keys(self, actor, request):
+        username = identifier(request.get('customer'), USER, 'customer')
+        self.customer(username, actor)
+        action = request.get('action')
+        keys = self._ssh_list(username)
+        if action == 'ssh-list':
+            return dict(customer=username, keys=keys)
+        if action == 'ssh-add':
+            value = request.get('ssh_key')
+            match = (re.fullmatch(r'([A-Za-z0-9._@+-]{3,80}) ([A-Za-z0-9+/=]{40,8192}) '
+                                  r'([A-Za-z0-9._@+-]{1,64})', value)
+                     if isinstance(value, str) else None)
+            if not match:
+                raise Refused('Enter one SSH public key with a simple, unique comment.')
+            key_id = match.group(3)
+            if any(item['id'] == key_id for item in keys):
+                raise Refused('SSH key comment already exists.')
+            self.runner('v-add-user-ssh-key', username, value)
+            if not any(item['id'] == key_id for item in self._ssh_list(username)):
+                raise Refused('Hestia did not list the new SSH key.')
+            return dict(customer=username, key_id=key_id)
+        if action == 'ssh-delete':
+            key_id = request.get('key_id')
+            if not isinstance(key_id, str) or not re.fullmatch(r'[A-Za-z0-9._@+-]{1,64}', key_id):
+                raise Refused('Invalid SSH key ID.')
+            if sum(item['id'] == key_id for item in keys) != 1:
+                raise Refused('SSH key is unavailable or ambiguous.')
+            self._confirm(request, key_id)
+            self.runner('v-delete-user-ssh-key', username, key_id)
+            if any(item['id'] == key_id for item in self._ssh_list(username)):
+                raise Refused('Hestia did not remove the SSH key.')
+            return dict(customer=username, key_id=key_id)
+        raise Refused('Unsupported SSH key operation.')
+
+    def inventory(self, actor, role, record):
+        if role == 'admin':
+            resellers = []
+            for row in self.db.execute('SELECT * FROM resellers ORDER BY username'):
+                try:
+                    self.reseller(row['username'])
+                    status = 'active'
+                except Refused:
+                    status = 'identity_changed'
+                count = self.db.execute('SELECT COUNT(*) FROM customers WHERE reseller=?', (row['username'],)).fetchone()[0]
+                customers = [item['username'] for item in self.db.execute(
+                    'SELECT username FROM customers WHERE reseller=? ORDER BY username', (row['username'],))]
+                resellers.append(dict(username=row['username'], allowed_packages=json.loads(row['allowed_packages']),
+                                      max_users=row['max_users'], customer_count=count, customers=customers,
+                                      status=status))
+            stale_customers = []
+            for row in self.db.execute('SELECT * FROM customers ORDER BY username'):
+                status = self.stale_customer_status(row)
+                if status != 'active':
+                    stale_customers.append(dict(username=row['username'], reseller=row['reseller'],
+                                                status=status))
+            return dict(role='admin', packages=self.packages(), services=self.services(),
+                        resellers=resellers, pending_operations=self._pending_view(),
+                        stale_customers=stale_customers,
+                        pending_web_ip_changes=self._pending_web_ip_view(),
+                        pending_dkim_changes=self._pending_dkim_view())
+        reseller = self.reseller(actor)
+        customers = []
+        for row in self.db.execute('SELECT * FROM customers WHERE reseller=? ORDER BY username', (actor,)):
+            try:
+                fields = self.customer(row['username'], actor)
+                customers.append(dict(username=row['username'], package=fields.get('PACKAGE', ''),
+                                      suspended=fields.get('SUSPENDED') == 'yes', status='active'))
+            except Refused:
+                pending = self._pending(row['username'])
+                web_ip_pending = self.db.execute('SELECT 1 FROM web_ip_changes WHERE customer=?',
+                                                  (row['username'],)).fetchone()
+                dkim_pending = self.db.execute('SELECT 1 FROM mail_dkim_changes WHERE customer=?',
+                                                (row['username'],)).fetchone()
+                status = ('web_ip_pending' if web_ip_pending else
+                          'dkim_pending' if dkim_pending else
+                          'deletion_pending' if pending and pending['kind'] == 'delete-customer'
+                          else 'identity_changed')
+                customers.append(dict(username=row['username'], package='', suspended=False, status=status))
+        return dict(role='reseller', reseller=actor, services=self.services(),
+                    allowed_packages=json.loads(reseller['allowed_packages']),
+                    max_users=reseller['max_users'], customers=customers,
+                    pending_operations=self._pending_view(actor),
+                    pending_web_ip_changes=self._pending_web_ip_view(actor),
+                    pending_dkim_changes=self._pending_dkim_view(actor))
+
+    def dispatch(self, request):
+        if not isinstance(request, dict):
+            raise Refused('Invalid request.')
+        action = request.get('action')
+        actor = identifier(request.get('actor'), USER, 'actor')
+        role, record = self.actor(actor)
+        if action == 'status':
+            return dict(role=role)
+        if action == 'inventory':
+            return self.inventory(actor, role, record)
+        if action == 'detach-stale-customer':
+            if role != 'admin':
+                raise Refused('Administrator access required.')
+            return self.detach_stale_customer(request)
+        if action == 'recover-web-ip':
+            return self._recover_web_ip(actor, role, request)
+        if action == 'recover-dkim':
+            return self._recover_dkim(actor, role, request)
+        if action == 'recover-creation':
+            if role != 'admin':
+                raise Refused('Administrator access required.')
+            return self._recover_creation(request)
+        if action == 'recover-deletion':
+            if role != 'admin':
+                raise Refused('Administrator access required.')
+            return self._recover_deletion(request)
+        if action in ('create-reseller', 'update-reseller'):
+            if role != 'admin':
+                raise Refused('Administrator access required.')
+            username = identifier(request.get('reseller'), USER, 'reseller')
+            allowed = self.allowed(request.get('allowed_packages'))
+            max_users = request.get('max_users')
+            if type(max_users) is not int or not (1 <= max_users <= 100000):
+                raise Refused('Invalid customer limit.')
+            if action == 'create-reseller':
+                self._create_reseller(request, username, allowed, max_users)
+                return dict(reseller=username)
+            self.db.execute('BEGIN IMMEDIATE')
+            try:
+                self.reseller(username)
+                count = self.db.execute('SELECT COUNT(*) FROM customers WHERE reseller=?', (username,)).fetchone()[0]
+                pending = self.db.execute("SELECT payload FROM operations WHERE kind='create-customer' AND reseller=?",
+                                          (username,)).fetchall()
+                if max_users < count + len(pending):
+                    raise Refused('Limit is below the current or pending customer count.')
+                if any(json.loads(row['payload'])['package'] not in allowed for row in pending):
+                    raise Refused('Pending customer creation uses a package being removed.')
+                self.db.execute('UPDATE resellers SET allowed_packages=?, max_users=? WHERE username=?',
+                                (json.dumps(allowed), max_users, username))
+                self.db.execute('COMMIT')
+            except Exception:
+                self.db.execute('ROLLBACK')
+                raise
+            return dict(reseller=username)
+        if action in ('transfer-customer', 'remove-reseller'):
+            if role != 'admin':
+                raise Refused('Administrator access required.')
+            self.db.execute('BEGIN IMMEDIATE')
+            try:
+                if action == 'transfer-customer':
+                    username = identifier(request.get('customer'), USER, 'customer')
+                    source = identifier(request.get('reseller'), USER, 'source reseller')
+                    destination = identifier(request.get('destination'), USER, 'destination reseller')
+                    if source == destination:
+                        raise Refused('Choose another reseller.')
+                    fields = self.customer(username, source)
+                    self._archive_reconcile()
+                    if self._archive_busy(username):
+                        raise Refused('Wait for the customer archive job before transferring the account.')
+                    self._database_export_reconcile()
+                    if self._database_export_busy(username):
+                        raise Refused('Wait for the database export before transferring the account.')
+                    self._terminal_close_customer(username)
+                    target = self.reseller(destination)
+                    if self.account(destination, 'user')[1].get('SUSPENDED') == 'yes':
+                        raise Refused('Destination reseller is suspended.')
+                    if fields.get('PACKAGE') not in json.loads(target['allowed_packages']):
+                        raise Refused('Customer package is not approved for destination reseller.')
+                    count = self.db.execute('SELECT COUNT(*) FROM customers WHERE reseller=?',
+                                            (destination,)).fetchone()[0]
+                    count += self.db.execute("SELECT COUNT(*) FROM operations WHERE kind='create-customer' AND reseller=?",
+                                             (destination,)).fetchone()[0]
+                    if count >= target['max_users']:
+                        raise Refused('Destination customer limit reached.')
+                    for job in self.db.execute('SELECT * FROM archive_jobs WHERE customer=? AND reseller=?',
+                                               (username, source)).fetchall():
+                        self._archive_cleanup(job)
+                    self.db.execute('DELETE FROM archive_jobs WHERE customer=? AND reseller=?',
+                                    (username, source))
+                    for job in self.db.execute('SELECT id FROM database_export_jobs WHERE customer=? AND reseller=?',
+                                               (username, source)).fetchall():
+                        self._database_export_cleanup(job['id'])
+                    self.db.execute('DELETE FROM database_export_jobs WHERE customer=? AND reseller=?',
+                                    (username, source))
+                    self.db.execute('UPDATE customers SET reseller=? WHERE username=? AND reseller=?',
+                                    (destination, username, source))
+                    result = dict(customer=username, reseller=destination)
+                else:
+                    username = identifier(request.get('reseller'), USER, 'reseller')
+                    self._confirm(request, username)
+                    count = self.db.execute('SELECT COUNT(*) FROM customers WHERE reseller=?',
+                                            (username,)).fetchone()[0]
+                    pending = self.db.execute('SELECT COUNT(*) FROM operations WHERE reseller=?',
+                                              (username,)).fetchone()[0]
+                    if count or pending:
+                        raise Refused('Transfer or delete all customers before removing reseller access.')
+                    changed = self.db.execute('DELETE FROM resellers WHERE username=?', (username,)).rowcount
+                    if not changed:
+                        raise Refused('Reseller does not exist.')
+                    result = dict(reseller=username, native_account_retained=True)
+                self.db.execute('COMMIT')
+                return result
+            except Exception:
+                self.db.execute('ROLLBACK')
+                raise
+        if role != 'reseller':
+            raise Refused('Reseller access required.')
+        if action == 'create-customer':
+            return self._create_customer(actor, request)
+        if action == 'delete-customer':
+            return self._delete_customer(actor, request)
+        if action in ('terminal-status', 'terminal-open', 'terminal-read', 'terminal-write',
+                      'terminal-resize', 'terminal-close'):
+            return self.terminal(actor, request)
+        if action in ('resource-list', 'resource-change'):
+            return self.resources(actor, request)
+        if action == 'database-export-start':
+            return self.database_export_start(actor, request)
+        if action == 'database-sso':
+            return self.database_sso(actor, request)
+        if action == 'database-exports':
+            return self.database_exports(actor, request)
+        if action in ('fs-list', 'fs-search', 'fs-read', 'fs-write', 'fs-create', 'fs-mkdir', 'fs-delete', 'fs-delete-tree', 'fs-chmod',
+                      'fs-upload', 'fs-move', 'fs-copy'):
+            return self.files(actor, request)
+        if action in ARCHIVE_ACTIONS:
+            return self.archive_start(actor, request)
+        if action == 'fs-archive-jobs':
+            return self.archive_jobs(actor, request)
+        if action == 'fs-upload-chunk':
+            return self.upload_chunk(actor, request)
+        if action in ('account-view', 'account-change'):
+            return self.profile(actor, request)
+        if action in ('api-list', 'api-create', 'api-show', 'api-delete'):
+            return self.api_keys(actor, request)
+        if action in ('ssh-list', 'ssh-add', 'ssh-delete'):
+            return self.ssh_keys(actor, request)
+        if action in ('cron-list', 'cron-add', 'cron-change', 'cron-delete', 'cron-suspend',
+                      'cron-unsuspend', 'cron-notifications-enable', 'cron-notifications-disable'):
+            username = identifier(request.get('customer'), USER, 'customer')
+            self.customer(username, actor)
+            if action in ('cron-list', 'cron-notifications-enable', 'cron-notifications-disable'):
+                user_data = self._json_cli('v-list-user', username).get(username)
+                if not isinstance(user_data, dict) or user_data.get('CRON_REPORTS') not in ('yes', 'no'):
+                    raise Refused('Customer CRON notification state is unavailable.')
+            if action == 'cron-list':
+                raw = self.runner('v-list-cron-jobs', username, 'json')
+                try:
+                    jobs = json.loads(raw)
+                except (TypeError, ValueError) as exc:
+                    raise Refused('Could not read Hestia cron jobs.') from exc
+                if not isinstance(jobs, dict):
+                    raise Refused('Unexpected Hestia cron response.')
+                return dict(customer=username, jobs=jobs,
+                            notifications_enabled=user_data['CRON_REPORTS'] == 'yes')
+            if action in ('cron-notifications-enable', 'cron-notifications-disable'):
+                desired = 'yes' if action == 'cron-notifications-enable' else 'no'
+                if user_data['CRON_REPORTS'] != desired:
+                    self.runner('v-add-cron-reports' if desired == 'yes'
+                                else 'v-delete-cron-reports', username)
+                return dict(customer=username)
+            if action == 'cron-add':
+                self.runner('v-add-cron-job', username, *self.cron_schedule(request))
+            else:
+                job = self.cron_job(request)
+                if action == 'cron-change':
+                    self.runner('v-change-cron-job', username, job, *self.cron_schedule(request))
+                elif action == 'cron-delete':
+                    if request.get('confirm') != job:
+                        raise Refused('Cron deletion confirmation does not match.')
+                    self.runner('v-delete-cron-job', username, job)
+                elif action == 'cron-suspend':
+                    self.runner('v-suspend-cron-job', username, job)
+                else:
+                    self.runner('v-unsuspend-cron-job', username, job)
+            return dict(customer=username)
+        self.db.execute('BEGIN IMMEDIATE')
+        try:
+            reseller = self.reseller(actor)
+            allowed = json.loads(reseller['allowed_packages'])
+            if action in ('change-package', 'suspend', 'unsuspend'):
+                username = identifier(request.get('customer'), USER, 'customer')
+                fields = self.customer(username, actor)
+                if action == 'change-package':
+                    package = self.package(request.get('package'))
+                    if package not in allowed:
+                        raise Refused('Package is not allowed for this reseller.')
+                    self.runner('v-change-user-package', username, package)
+                elif action == 'suspend' and fields.get('SUSPENDED') != 'yes':
+                    self._terminal_close_customer(username)
+                    self.runner('v-suspend-user', username)
+                elif action == 'unsuspend' and fields.get('SUSPENDED') == 'yes':
+                    self.runner('v-unsuspend-user', username)
+                result = dict(customer=username)
+            else:
+                raise Refused('Unknown action.')
+            self.db.execute('COMMIT')
+            return result
+        except Exception:
+            self.db.execute('ROLLBACK')
+            raise
+
+
+def main():
+    if os.geteuid() != 0:
+        print(json.dumps(dict(ok=False, error='Root execution required.')))
+        return 1
+    try:
+        if len(sys.argv) == 3 and sys.argv[1] == '--archive-job':
+            with runtime_lock() as lock_fd:
+                service = Service()
+                service.runtime_lock_fd = lock_fd
+                service.connect()
+                return service.run_archive_job(sys.argv[2])
+        if len(sys.argv) == 3 and sys.argv[1] == '--database-export-job':
+            with runtime_lock() as lock_fd:
+                service = Service()
+                service.runtime_lock_fd = lock_fd
+                service.connect()
+                return service.run_database_export_job(sys.argv[2])
+        raw = sys.stdin.buffer.read(65537)
+        if len(raw) > 65536:
+            raise Refused('Request is too large.')
+        request = json.loads(raw)
+        with runtime_lock() as lock_fd:
+            service = Service()
+            service.runtime_lock_fd = lock_fd
+            service.connect()
+            if sys.argv[1:] == ['--download']:
+                return service.download(request)
+            if sys.argv[1:] == ['--backup-download']:
+                return service.backup_download(request)
+            if sys.argv[1:] == ['--database-download']:
+                return service.database_download(request)
+            if sys.argv[1:]:
+                raise Refused('Unsupported command mode.')
+            response = service.dispatch(request)
+            print(json.dumps(dict(ok=True, **response), ensure_ascii=False))
+            return 0
+    except (Refused, ValueError, sqlite3.Error) as exc:
+        print(json.dumps(dict(ok=False, error=str(exc)), ensure_ascii=False))
+        return 1
+    except (OSError, subprocess.TimeoutExpired):
+        print(json.dumps(dict(ok=False, error='Hestia operation is unavailable.')))
+        return 1
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

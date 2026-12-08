@@ -1,0 +1,176 @@
+"""Archive boundary tests run on Linux, using the same dir-fd operations as the worker."""
+
+import importlib.util
+import os
+from pathlib import Path
+import tempfile
+import unittest
+import warnings
+import zipfile
+
+
+@unittest.skipUnless(os.name == 'posix' and hasattr(os, 'O_DIRECTORY'), 'Linux file descriptors required')
+class ArchiveTests(unittest.TestCase):
+    def setUp(self):
+        module = Path(__file__).resolve().parents[1] / 'src/fs_worker.py'
+        spec = importlib.util.spec_from_file_location('fs_worker', module)
+        self.worker = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.worker)
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.home = Path(self.temporary.name) / 'home'
+        self.home.mkdir()
+        self.fd = os.open(self.home, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW)
+        self.addCleanup(os.close, self.fd)
+
+    def request(self, action, path, destination):
+        return self.worker.operate(dict(home_fd=self.fd, action=action, path=path,
+                                        destination=destination))
+
+    def test_round_trip_and_existing_destination(self):
+        source = self.home / 'source'
+        source.mkdir()
+        (source / 'nested').mkdir()
+        (source / 'nested' / 'hello.txt').write_text('hello')
+        self.request('fs-archive-create', 'source', 'source.zip')
+        self.request('fs-archive-extract', 'source.zip', 'unpacked')
+        self.assertEqual((self.home / 'unpacked/source/nested/hello.txt').read_text(), 'hello')
+        with self.assertRaises(self.worker.Refused):
+            self.request('fs-archive-extract', 'source.zip', 'unpacked')
+        self.assertEqual((self.home / 'unpacked/source/nested/hello.txt').read_text(), 'hello')
+
+    def test_symlink_and_traversal_are_refused(self):
+        outside = Path(self.temporary.name) / 'outside'
+        outside.mkdir()
+        (self.home / 'linked').symlink_to(outside, target_is_directory=True)
+        with self.assertRaises((self.worker.Refused, OSError)):
+            self.request('fs-archive-create', 'linked', 'linked.zip')
+        with self.assertRaises((self.worker.Refused, OSError)):
+            self.request('fs-archive-extract', 'linked/archive.zip', 'out')
+        nested = self.home / 'nested'
+        nested.mkdir()
+        (nested / 'linked').symlink_to(outside, target_is_directory=True)
+        with self.assertRaises((self.worker.Refused, OSError)):
+            self.request('fs-archive-create', 'nested', 'nested.zip')
+        self.assertFalse((self.home / 'nested.zip').exists())
+        self.assertEqual(list(self.home.glob('.reseller-archive-*')), [])
+        archive = self.home / 'malicious.zip'
+        with zipfile.ZipFile(archive, 'w') as stream:
+            stream.writestr('../escape.txt', 'bad')
+        with self.assertRaises(self.worker.Refused):
+            self.request('fs-archive-extract', 'malicious.zip', 'out')
+        self.assertFalse((Path(self.temporary.name) / 'escape.txt').exists())
+        self.assertFalse((self.home / 'out').exists())
+
+    def test_expansion_limit_and_cleanup(self):
+        self.worker.MAX_ARCHIVE_BYTES = 1024 * 1024
+        archive = self.home / 'bomb.zip'
+        with zipfile.ZipFile(archive, 'w', compression=zipfile.ZIP_DEFLATED) as stream:
+            stream.writestr('large.txt', b'x' * (1024 * 1024 + 1))
+        with self.assertRaises(self.worker.Refused):
+            self.request('fs-archive-extract', 'bomb.zip', 'out')
+        self.assertFalse((self.home / 'out').exists())
+        self.assertEqual(list(self.home.glob('.reseller-extract-*')), [])
+
+    def test_round_trip_above_old_64_mib_limit(self):
+        source = self.home / 'large.bin'
+        size = 65 * 1024 * 1024 + 3
+        with source.open('wb') as stream:
+            for _ in range(65):
+                stream.write(os.urandom(1024 * 1024))
+            stream.write(b'end')
+        self.request('fs-archive-create', 'large.bin', 'large.zip')
+        self.assertGreater((self.home / 'large.zip').stat().st_size, 64 * 1024 * 1024)
+        with zipfile.ZipFile(self.home / 'large.zip') as archive:
+            self.assertIsNone(archive.testzip())
+        self.request('fs-archive-extract', 'large.zip', 'unpacked')
+        extracted = self.home / 'unpacked/large.bin'
+        self.assertEqual(extracted.stat().st_size, size)
+        with extracted.open('rb') as stream:
+            stream.seek(size - 3)
+            self.assertEqual(stream.read(), b'end')
+
+    def test_job_staging_cleanup_is_scoped_and_does_not_follow_links(self):
+        job_id = 'a' * 32
+        unrelated = self.home / 'keep.txt'
+        unrelated.write_text('keep')
+        staged_file = self.home / ('.reseller-archive-' + job_id)
+        staged_file.write_text('partial zip')
+        result = self.worker.operate(dict(home_fd=self.fd, action='fs-archive-cleanup',
+                                          archive_action='fs-archive-create',
+                                          destination='result.zip', job_id=job_id))
+        self.assertTrue(result['cleaned'])
+        self.assertFalse(staged_file.exists())
+        staged_dir = self.home / ('.reseller-extract-' + job_id)
+        staged_dir.mkdir()
+        (staged_dir / 'nested').mkdir()
+        (staged_dir / 'nested/partial.txt').write_text('partial')
+        outside = Path(self.temporary.name) / 'outside.txt'
+        outside.write_text('outside')
+        (staged_dir / 'linked').symlink_to(outside)
+        result = self.worker.operate(dict(home_fd=self.fd, action='fs-archive-cleanup',
+                                          archive_action='fs-archive-extract',
+                                          destination='result', job_id=job_id))
+        self.assertTrue(result['cleaned'])
+        self.assertFalse(staged_dir.exists())
+        self.assertEqual(outside.read_text(), 'outside')
+        staged_file.symlink_to(outside)
+        with self.assertRaises(self.worker.Refused):
+            self.worker.operate(dict(home_fd=self.fd, action='fs-archive-cleanup',
+                                     archive_action='fs-archive-create',
+                                     destination='result.zip', job_id=job_id))
+        self.assertEqual(unrelated.read_text(), 'keep')
+        self.assertEqual(outside.read_text(), 'outside')
+
+    def test_failed_extraction_cleans_staging_and_keeps_existing_files(self):
+        archive = self.home / 'conflict.zip'
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore', UserWarning)
+            with zipfile.ZipFile(archive, 'w') as stream:
+                stream.writestr('folder/a.txt', 'a')
+                stream.writestr('folder/a.txt', 'b')
+        (self.home / 'out').mkdir()
+        (self.home / 'out' / 'keep.txt').write_text('keep')
+        with self.assertRaises(self.worker.Refused):
+            self.request('fs-archive-extract', 'conflict.zip', 'out')
+        self.assertEqual((self.home / 'out' / 'keep.txt').read_text(), 'keep')
+        self.assertEqual(list(self.home.glob('.reseller-extract-*')), [])
+
+    def test_move_does_not_replace_existing_destination(self):
+        (self.home / 'source.txt').write_text('source')
+        (self.home / 'target.txt').write_text('target')
+        with self.assertRaises(self.worker.Refused):
+            self.request('fs-move', 'source.txt', 'target.txt')
+        self.assertEqual((self.home / 'source.txt').read_text(), 'source')
+        self.assertEqual((self.home / 'target.txt').read_text(), 'target')
+
+    def test_chmod_recovers_unreadable_items_and_rejects_links(self):
+        document = self.home / 'document.txt'
+        document.write_text('content')
+        folder = self.home / 'folder'
+        folder.mkdir()
+        for path, mode in (('document.txt', '000'), ('document.txt', '640'),
+                           ('folder', '000'), ('folder', '750')):
+            self.worker.operate(dict(home_fd=self.fd, action='fs-chmod', path=path,
+                                     mode=mode))
+            actual = document if path == 'document.txt' else folder
+            self.assertEqual(actual.stat().st_mode & 0o777, int(mode, 8))
+        listed = self.worker.operate(dict(home_fd=self.fd, action='fs-list', path=''))
+        modes = {entry['name']: entry['mode'] for entry in listed['entries']}
+        self.assertEqual(modes['document.txt'], '640')
+
+        outside = Path(self.temporary.name) / 'outside.txt'
+        outside.write_text('outside')
+        (self.home / 'linked').symlink_to(outside)
+        os.link(outside, self.home / 'hardlink')
+        original = outside.stat().st_mode & 0o777
+        for path, mode in (('linked', '777'), ('hardlink', '777'),
+                           ('../outside.txt', '777'), ('document.txt', '4755')):
+            with self.subTest(path=path, mode=mode), self.assertRaises((self.worker.Refused, OSError)):
+                self.worker.operate(dict(home_fd=self.fd, action='fs-chmod', path=path,
+                                         mode=mode))
+        self.assertEqual(outside.stat().st_mode & 0o777, original)
+
+
+if __name__ == '__main__':
+    unittest.main()

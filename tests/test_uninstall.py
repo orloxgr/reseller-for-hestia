@@ -1,0 +1,173 @@
+"""The uninstall boundary must never delete native customer accounts."""
+
+import importlib.util
+import os
+from pathlib import Path
+import sqlite3
+import sys
+import tempfile
+import time
+import types
+import unittest
+from unittest.mock import patch
+
+
+sys.modules.setdefault('pwd', types.SimpleNamespace(getpwnam=lambda username: None))
+MODULE = Path(__file__).resolve().parents[1] / 'tools/manage.py'
+spec = importlib.util.spec_from_file_location('manage', MODULE)
+manage = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(manage)
+
+
+class UninstallTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        paths = {
+            'HESTIA': root / 'hestia',
+            'ACTIVE': root / 'opt/reseller-for-hestia',
+            'RELEASES': root / 'opt/reseller-for-hestia.releases',
+            'ROUTE': root / 'hestia/web/plugins/reseller',
+            'MENU': root / 'hestia/web/js/custom_scripts/reseller-for-hestia.js',
+            'COMMAND': root / 'hestia/bin/v-reseller-hestia',
+            'SUDOERS': root / 'etc/sudoers.d/reseller-for-hestia',
+            'STATE': root / 'var/lib/reseller-for-hestia',
+        }
+        for name, value in paths.items():
+            patcher = patch.object(manage, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        for name in ('RELEASES', 'ROUTE', 'STATE'):
+            directory = paths[name]
+            directory.mkdir(parents=True)
+            (directory / '.addon-owner').write_text(manage.ID + '\n')
+        (paths['ROUTE'] / 'index.php').write_text('<?php\n// Managed by ' + manage.ID + '\n')
+        for name, first in (('MENU', '// Managed by '), ('COMMAND', '#!/bin/sh\n# Managed by '),
+                            ('SUDOERS', '# Managed by ')):
+            paths[name].parent.mkdir(parents=True, exist_ok=True)
+            paths[name].write_text(first + manage.ID + '\n')
+        database = sqlite3.connect(paths['STATE'] / 'state.sqlite3')
+        database.executescript('''
+            CREATE TABLE resellers (username TEXT);
+            CREATE TABLE customers (username TEXT);
+            INSERT INTO resellers VALUES ('seller');
+            INSERT INTO customers VALUES ('client');
+        ''')
+        database.close()
+        self.native = root / 'hestia/data/users/client'
+        self.native.mkdir(parents=True)
+        (self.native / 'user.conf').write_text("ROLE='user'\n")
+        self.paths = paths
+
+    def test_removes_only_addon_owned_artifacts(self):
+        manage.uninstall()
+        self.assertTrue((self.native / 'user.conf').exists())
+        for name in ('RELEASES', 'ROUTE', 'MENU', 'COMMAND', 'SUDOERS', 'STATE'):
+            self.assertFalse(self.paths[name].exists(), name)
+
+    def test_refuses_foreign_file_without_deleting_anything(self):
+        self.paths['MENU'].write_text('foreign addon\n')
+        with self.assertRaises(RuntimeError):
+            manage.uninstall()
+        self.assertTrue(self.paths['STATE'].exists())
+        self.assertTrue(self.paths['ROUTE'].exists())
+        self.assertTrue((self.native / 'user.conf').exists())
+
+    def test_refuses_unexpected_route_file(self):
+        (self.paths['ROUTE'] / 'foreign.php').write_text('<?php echo 1;')
+        with self.assertRaises(RuntimeError):
+            manage.uninstall()
+        self.assertTrue((self.paths['ROUTE'] / 'foreign.php').exists())
+        self.assertTrue(self.paths['STATE'].exists())
+
+    def test_pending_web_ip_change_blocks_uninstall_until_recovered(self):
+        database = sqlite3.connect(self.paths['STATE'] / 'state.sqlite3')
+        database.executescript('''
+            CREATE TABLE web_ip_changes (customer TEXT PRIMARY KEY);
+            INSERT INTO web_ip_changes VALUES ('client');
+        ''')
+        database.close()
+        with self.assertRaisesRegex(RuntimeError, 'Recover pending WEB IP'):
+            manage.uninstall()
+        self.assertTrue(self.paths['STATE'].exists())
+        self.assertTrue(self.paths['ROUTE'].exists())
+        self.assertTrue((self.native / 'user.conf').exists())
+        database = sqlite3.connect(self.paths['STATE'] / 'state.sqlite3')
+        database.execute('DELETE FROM web_ip_changes')
+        database.commit()
+        database.close()
+        manage.uninstall()
+        self.assertFalse(self.paths['STATE'].exists())
+        self.assertTrue((self.native / 'user.conf').exists())
+
+    def test_pending_dkim_change_blocks_uninstall_until_recovered(self):
+        database = sqlite3.connect(self.paths['STATE'] / 'state.sqlite3')
+        database.executescript('''
+            CREATE TABLE mail_dkim_changes (customer TEXT PRIMARY KEY);
+            INSERT INTO mail_dkim_changes VALUES ('client');
+        ''')
+        database.close()
+        with self.assertRaisesRegex(RuntimeError, 'Recover pending DKIM selector'):
+            manage.uninstall()
+        self.assertTrue(self.paths['STATE'].exists())
+        self.assertTrue((self.native / 'user.conf').exists())
+        database = sqlite3.connect(self.paths['STATE'] / 'state.sqlite3')
+        database.execute('DELETE FROM mail_dkim_changes')
+        database.commit()
+        database.close()
+        manage.uninstall()
+        self.assertFalse(self.paths['STATE'].exists())
+        self.assertTrue((self.native / 'user.conf').exists())
+
+    @unittest.skipUnless(os.name == 'posix' and os.geteuid() == 0, 'Root native staging required')
+    def test_uninstall_removes_job_private_native_database_staging(self):
+        backup = self.paths['STATE'].parent / 'backup'
+        backup.mkdir(mode=0o700)
+        job_id = 'c' * 32
+        stage = backup / ('.reseller-for-hestia-db-' + job_id)
+        stage.mkdir(mode=0o700)
+        (stage / 'partial.sql').write_text('temporary native data')
+        exports = self.paths['STATE'] / 'database-exports'
+        exports.mkdir(mode=0o700)
+        (exports / (job_id + '.sql.gz')).write_bytes(b'private export')
+        database = sqlite3.connect(self.paths['STATE'] / 'state.sqlite3')
+        database.executescript('''
+            CREATE TABLE database_export_jobs (
+                id TEXT PRIMARY KEY, reseller TEXT, customer TEXT, identity TEXT,
+                database_name TEXT, db_type TEXT, status TEXT, message TEXT,
+                pid INTEGER, created_at INTEGER, updated_at INTEGER, backup_folder TEXT
+            );
+        ''')
+        now = int(time.time())
+        database.execute('INSERT INTO database_export_jobs VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
+                         (job_id, 'seller', 'client', 'identity', 'client_site', 'mysql',
+                          'done', '', None, now, now, str(backup)))
+        database.commit()
+        database.close()
+        manage.uninstall()
+        self.assertFalse(stage.exists())
+        self.assertFalse(self.paths['STATE'].exists())
+        self.assertTrue((self.native / 'user.conf').exists())
+
+    @unittest.skipUnless(os.name == 'posix', 'Linux file locks required')
+    def test_active_operation_blocks_uninstall(self):
+        import fcntl
+
+        path = self.paths['STATE'] / '.operation-lock'
+        path.write_text('# Managed by ' + manage.ID + '\n')
+        fd = os.open(path, os.O_RDONLY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_SH)
+            with self.assertRaises(RuntimeError):
+                manage.uninstall()
+            self.assertTrue(self.paths['STATE'].exists())
+            self.assertTrue(self.paths['ROUTE'].exists())
+        finally:
+            os.close(fd)
+        manage.uninstall()
+        self.assertFalse(self.paths['STATE'].exists())
+
+
+if __name__ == '__main__':
+    unittest.main()

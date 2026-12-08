@@ -1,0 +1,346 @@
+#!/usr/bin/env python3
+"""Install or remove only files owned by Reseller for Hestia."""
+
+from __future__ import annotations
+
+from contextlib import contextmanager
+import importlib.util
+import json
+import os
+from pathlib import Path
+import pwd
+import secrets
+import shutil
+import sqlite3
+import stat
+import subprocess
+import sys
+
+if os.name == 'posix':
+    import fcntl
+
+
+ID = 'reseller-for-hestia'
+SOURCE = Path(__file__).resolve().parents[1]
+HESTIA = Path('/usr/local/hestia')
+RELEASES = Path('/opt/reseller-for-hestia.releases')
+ACTIVE = Path('/opt/reseller-for-hestia')
+ROUTE = HESTIA / 'web/plugins/reseller'
+MENU = HESTIA / 'web/js/custom_scripts/reseller-for-hestia.js'
+COMMAND = HESTIA / 'bin/v-reseller-hestia'
+SUDOERS = Path('/etc/sudoers.d/reseller-for-hestia')
+STATE = Path('/var/lib/reseller-for-hestia')
+MARKER = '.addon-owner'
+LOCK_NAME = '.operation-lock'
+
+
+def owned_dir(path):
+    marker = path / MARKER
+    return (not path.is_symlink() and path.is_dir() and not marker.is_symlink()
+            and marker.is_file() and marker.read_text(encoding='utf-8').strip() == ID)
+
+
+def check_file(path, prefix):
+    if path.is_symlink() or (path.exists() and
+                             (not path.is_file() or not path.read_text(encoding='utf-8').startswith(prefix))):
+        raise RuntimeError(f'Refusing unmanaged file: {path}')
+
+
+def check_targets():
+    if ACTIVE.exists() or ACTIVE.is_symlink():
+        if not ACTIVE.is_symlink():
+            raise RuntimeError(f'Refusing unmanaged code path: {ACTIVE}')
+        target = ACTIVE.resolve()
+        if target.parent != RELEASES or not owned_dir(target):
+            raise RuntimeError(f'Refusing unmanaged code pointer: {ACTIVE}')
+    for path in (RELEASES, ROUTE, STATE):
+        if path.exists() and not owned_dir(path):
+            raise RuntimeError(f'Refusing unmanaged directory: {path}')
+    check_file(MENU, '// Managed by ' + ID + '\n')
+    check_file(COMMAND, '#!/bin/sh\n# Managed by ' + ID + '\n')
+    check_file(SUDOERS, '# Managed by ' + ID + '\n')
+    if ROUTE.exists():
+        check_file(ROUTE / 'index.php', '<?php\n// Managed by ' + ID + '\n')
+        unexpected = {item.name for item in ROUTE.iterdir()} - {MARKER, 'index.php'}
+        if unexpected:
+            raise RuntimeError(f'Refusing unexpected file in addon route: {ROUTE}')
+
+
+def write(path, content, mode):
+    temporary = path.with_name('.' + path.name + '.' + secrets.token_hex(5))
+    try:
+        temporary.write_text(content, encoding='utf-8')
+        temporary.chmod(mode)
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def route_text(release):
+    # A unique, concrete path avoids PHP-FPM realpath/opcache entries left by
+    # the previous target of the active symlink during addon upgrades.
+    return '<?php\n// Managed by ' + ID + '\nrequire ' + repr(str(release / 'panel/index.php')) + ';\n'
+
+
+def mkdir_owned(path, mode):
+    if path.exists():
+        if not owned_dir(path):
+            raise RuntimeError(f'Refusing unmanaged directory: {path}')
+    else:
+        path.mkdir(mode=mode, parents=True)
+        (path / MARKER).write_text(ID + '\n', encoding='utf-8')
+    path.chmod(mode)
+
+
+@contextmanager
+def operation_lock():
+    path = STATE / LOCK_NAME
+    marker = '# Managed by ' + ID + '\n'
+    try:
+        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    except FileExistsError:
+        check_file(path, marker)
+        fd = os.open(path, os.O_RDWR | os.O_NOFOLLOW)
+    else:
+        os.write(fd, marker.encode('ascii'))
+        os.fsync(fd)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_nlink != 1:
+            raise RuntimeError('Invalid addon operation lock.')
+        os.fchmod(fd, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise RuntimeError('Addon operation is in progress; retry after it finishes.') from exc
+        yield
+    finally:
+        os.close(fd)
+
+
+def cleanup_archive_staging():
+    database = STATE / 'state.sqlite3'
+    if not ACTIVE.is_symlink() or not database.is_file() or database.is_symlink():
+        return
+    spec = importlib.util.spec_from_file_location('reseller_cleanup', ACTIVE / 'src/reseller.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    service = module.Service()
+    service.connect()
+    try:
+        exists = service.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='archive_jobs'").fetchone()
+        if not exists:
+            return
+        for row in service.db.execute('SELECT * FROM archive_jobs').fetchall():
+            if service._archive_alive(row) or service._archive_worker_alive(row):
+                raise RuntimeError('Archive operation is still running.')
+            try:
+                service._archive_cleanup(row)
+            except (module.Refused, OSError, subprocess.TimeoutExpired) as exc:
+                raise RuntimeError('Archive staging needs administrator review before install or uninstall.') from exc
+    finally:
+        service.db.close()
+
+
+def cleanup_database_export_staging(*, uninstall=False):
+    database = STATE / 'state.sqlite3'
+    if not database.is_file() or database.is_symlink():
+        return
+    spec = importlib.util.spec_from_file_location('reseller_db_cleanup', SOURCE / 'src/reseller.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    service = module.Service(hestia=HESTIA, state=STATE)
+    service.connect()
+    try:
+        service._database_export_reconcile()
+        rows = service.db.execute('SELECT * FROM database_export_jobs').fetchall()
+        for row in rows:
+            if row['status'] in ('queued', 'running') or service._database_export_lock_busy(row['id']):
+                raise RuntimeError('Database export is still running.')
+            try:
+                if uninstall:
+                    service._database_export_cleanup(row['id'])
+                else:
+                    service._database_native_cleanup(row)
+            except (module.Refused, OSError) as exc:
+                raise RuntimeError('Database export staging needs administrator review.') from exc
+    finally:
+        service.db.close()
+
+
+def _install_locked():
+    if not (HESTIA / 'web/inc/main.php').is_file() or not (HESTIA / 'bin/v-add-user').is_file():
+        raise RuntimeError('Hestia installation not found.')
+    if not (HESTIA / 'web/templates/includes/js.php').is_file():
+        raise RuntimeError('Hestia custom script loader not found.')
+    if ROUTE.parent.is_symlink() or COMMAND.parent.is_symlink():
+        raise RuntimeError('Unexpected Hestia directory symlink.')
+    if pwd.getpwnam('hestiaweb').pw_name != 'hestiaweb':
+        raise RuntimeError('Hestia web service account not found.')
+    check_targets()
+    if MENU.parent.is_symlink() or not MENU.parent.is_dir():
+        raise RuntimeError('Hestia custom script directory is unavailable.')
+    mkdir_owned(RELEASES, 0o755)
+    mkdir_owned(STATE, 0o700)
+    release = RELEASES / ('release-' + secrets.token_hex(8))
+    release.mkdir(mode=0o755)
+    old = ACTIVE.resolve() if ACTIVE.is_symlink() else None
+    try:
+        for directory in ('src', 'panel'):
+            shutil.copytree(SOURCE / directory, release / directory,
+                            ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
+        shutil.copy2(SOURCE / 'addon.json', release / 'addon.json')
+        (release / MARKER).write_text(ID + '\n', encoding='utf-8')
+        for root, dirs, files in os.walk(release):
+            Path(root).chmod(0o755)
+            for name in files:
+                (Path(root) / name).chmod(0o644)
+        php = HESTIA / 'php/bin/php'
+        for path in sorted((release / 'panel').glob('*.php')) + sorted((release / 'src').glob('*.php')):
+            result = subprocess.run([str(php), '-l', str(path)],
+                                    capture_output=True, text=True, timeout=30)
+            if result.returncode:
+                raise RuntimeError('Addon PHP syntax check failed: ' + result.stdout + result.stderr)
+        subprocess.run(['/usr/bin/python3', '-m', 'py_compile', str(release / 'src/reseller.py')],
+                       check=True, timeout=30)
+        shutil.rmtree(release / 'src/__pycache__', ignore_errors=True)
+        # A complete release becomes active in one pointer switch.
+        link = ACTIVE.with_name('.reseller-for-hestia-' + secrets.token_hex(5))
+        link.symlink_to(release, target_is_directory=True)
+        os.replace(link, ACTIVE)
+        ROUTE.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+        mkdir_owned(ROUTE, 0o755)
+        write(ROUTE / 'index.php', route_text(release), 0o644)
+        write(COMMAND, '#!/bin/sh\n# Managed by ' + ID + '\nexec /usr/bin/python3 -I ' +
+              str(ACTIVE / 'src/reseller.py') + ' "$@"\n', 0o755)
+        write(MENU, (release / 'panel/menu.js').read_text(encoding='utf-8'), 0o644)
+        cleanup_archive_staging()
+        cleanup_database_export_staging()
+        sudo_text = '# Managed by ' + ID + '\nhestiaweb ALL=(root) NOPASSWD: ' + str(COMMAND) + '\n'
+        temporary = SUDOERS.with_name('.' + SUDOERS.name + '.' + secrets.token_hex(5))
+        try:
+            temporary.write_text(sudo_text, encoding='utf-8')
+            temporary.chmod(0o440)
+            subprocess.run(['/usr/sbin/visudo', '-c', '-f', str(temporary)],
+                           check=True, capture_output=True, text=True, timeout=30)
+            os.replace(temporary, SUDOERS)
+        finally:
+            temporary.unlink(missing_ok=True)
+        try:
+            if old is not None and old != release and owned_dir(old):
+                shutil.rmtree(old)
+            for candidate in RELEASES.iterdir():
+                if candidate != release and candidate.is_dir() and owned_dir(candidate):
+                    shutil.rmtree(candidate)
+        except OSError as exc:
+            print(f'Warning: old addon release needs cleanup: {exc}', file=sys.stderr)
+        print('Installed Reseller for Hestia.')
+    except Exception:
+        if ACTIVE.is_symlink() and ACTIVE.resolve() == release:
+            if old is not None and old.is_dir():
+                restore = ACTIVE.with_name('.reseller-for-hestia-restore-' + secrets.token_hex(5))
+                restore.symlink_to(old, target_is_directory=True)
+                os.replace(restore, ACTIVE)
+                write(ROUTE / 'index.php', route_text(old), 0o644)
+                if (old / 'panel/menu.js').is_file():
+                    write(MENU, (old / 'panel/menu.js').read_text(encoding='utf-8'), 0o644)
+            else:
+                ACTIVE.unlink()
+                for path, prefix in ((MENU, '// Managed by ' + ID + '\n'),
+                                     (COMMAND, '#!/bin/sh\n# Managed by ' + ID + '\n'),
+                                     (SUDOERS, '# Managed by ' + ID + '\n')):
+                    check_file(path, prefix)
+                    path.unlink(missing_ok=True)
+                if ROUTE.exists() and owned_dir(ROUTE):
+                    shutil.rmtree(ROUTE)
+        shutil.rmtree(release, ignore_errors=True)
+        raise
+
+
+def install():
+    check_targets()
+    mkdir_owned(STATE, 0o700)
+    with operation_lock():
+        _install_locked()
+
+
+def remaining_accounts():
+    path = STATE / 'state.sqlite3'
+    if not path.is_file() or path.is_symlink():
+        return []
+    connection = sqlite3.connect(f'file:{path}?mode=ro', uri=True)
+    try:
+        names = [row[0] for row in connection.execute(
+            'SELECT username FROM resellers UNION SELECT username FROM customers ORDER BY username')]
+        if connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='operations'").fetchone():
+            names.extend(row[0] for row in connection.execute('SELECT username FROM operations'))
+        names = sorted(set(names))
+        return [name for name in names if (HESTIA / 'data/users' / name / 'user.conf').is_file()]
+    finally:
+        connection.close()
+
+
+def require_no_pending_changes():
+    path = STATE / 'state.sqlite3'
+    if not path.is_file() or path.is_symlink():
+        return
+    connection = sqlite3.connect(f'file:{path}?mode=ro', uri=True)
+    try:
+        for table, label in (('web_ip_changes', 'WEB IP'),
+                             ('mail_dkim_changes', 'DKIM selector')):
+            exists = connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
+                                        'AND name=?', (table,)).fetchone()
+            if exists and connection.execute(f'SELECT 1 FROM {table} LIMIT 1').fetchone():
+                raise RuntimeError(f'Recover pending {label} changes before uninstalling the addon.')
+    finally:
+        connection.close()
+
+
+def _uninstall_locked():
+    check_targets()
+    require_no_pending_changes()
+    cleanup_archive_staging()
+    cleanup_database_export_staging(uninstall=True)
+    accounts = remaining_accounts()
+    for path in (MENU, COMMAND, SUDOERS):
+        path.unlink(missing_ok=True)
+    if ROUTE.exists():
+        shutil.rmtree(ROUTE)
+    try:
+        ROUTE.parent.rmdir()  # Only removes the shared directory if it is empty.
+    except OSError:
+        pass
+    if ACTIVE.is_symlink():
+        ACTIVE.unlink()
+    if RELEASES.exists():
+        shutil.rmtree(RELEASES)
+    if STATE.exists():
+        shutil.rmtree(STATE)
+    print('Removed addon code, route, menu, sudo rule and state.')
+    if accounts:
+        print('Native Hestia accounts retained: ' + ', '.join(accounts))
+
+
+def uninstall():
+    check_targets()
+    if STATE.exists() and os.name == 'posix':
+        with operation_lock():
+            _uninstall_locked()
+    else:
+        _uninstall_locked()
+
+
+def main():
+    if os.geteuid() != 0:
+        raise RuntimeError('Run as root.')
+    if len(sys.argv) != 2 or sys.argv[1] not in ('install', 'uninstall'):
+        raise RuntimeError('Usage: python3 tools/manage.py install|uninstall')
+    {'install': install, 'uninstall': uninstall}[sys.argv[1]]()
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (OSError, RuntimeError, sqlite3.Error, subprocess.CalledProcessError) as exc:
+        print(f'Error: {exc}', file=sys.stderr)
+        raise SystemExit(1)
