@@ -11,10 +11,13 @@ from pathlib import Path
 import pwd
 import secrets
 import shutil
+import socket
 import sqlite3
 import stat
+import struct
 import subprocess
 import sys
+import tempfile
 
 if os.name == 'posix':
     import fcntl
@@ -57,6 +60,10 @@ def check_targets():
     for path in (RELEASES, ROUTE, STATE):
         if path.exists() and not owned_dir(path):
             raise RuntimeError(f'Refusing unmanaged directory: {path}')
+    if RELEASES.exists():
+        for release in RELEASES.iterdir():
+            if release.name != MARKER and not owned_dir(release):
+                raise RuntimeError(f'Refusing unmanaged addon release: {release}')
     check_file(MENU, '// Managed by ' + ID + '\n')
     check_file(COMMAND, '#!/bin/sh\n# Managed by ' + ID + '\n')
     check_file(SUDOERS, '# Managed by ' + ID + '\n')
@@ -83,6 +90,71 @@ def route_text(release):
     # A unique, concrete path avoids PHP-FPM realpath/opcache entries left by
     # the previous target of the active symlink during addon upgrades.
     return '<?php\n// Managed by ' + ID + '\nrequire ' + repr(str(release / 'panel/index.php')) + ';\n'
+
+
+def invalidate_panel_route():
+    """Clear the panel PHP-FPM opcache entry before removing a prior release."""
+    endpoint = Path('/run/hestia-php.sock')
+    if not endpoint.is_socket():
+        raise RuntimeError('Hestia PHP-FPM socket is unavailable for a safe addon upgrade.')
+    fd, filename = tempfile.mkstemp(prefix='reseller-opcache-', suffix='.php', dir='/tmp')
+    try:
+        with os.fdopen(fd, 'w', encoding='ascii') as script:
+            script.write('<?php\n$ok = function_exists("opcache_invalidate") && '
+                         'opcache_invalidate(' + repr(str(ROUTE / 'index.php')) + ', true);\n'
+                         'opcache_invalidate(__FILE__, true);\n'
+                         'echo $ok ? "OK" : "FAIL";\n')
+        os.chmod(filename, 0o644)
+
+        def record(kind, payload):
+            return struct.pack('!BBHHBB', 1, kind, 1, len(payload), 0, 0) + payload
+
+        def length(value):
+            return bytes([value]) if value < 128 else struct.pack('!I', value | 0x80000000)
+
+        params = b''
+        for name, value in (('SCRIPT_FILENAME', filename), ('SCRIPT_NAME', '/reseller-opcache.php'),
+                            ('REQUEST_METHOD', 'GET'), ('SERVER_PROTOCOL', 'HTTP/1.1'),
+                            ('GATEWAY_INTERFACE', 'CGI/1.1')):
+            key, text = name.encode('ascii'), value.encode('utf-8')
+            params += length(len(key)) + length(len(text)) + key + text
+        request = (record(1, struct.pack('!HB5s', 1, 0, b'\0' * 5)) +
+                   record(4, params) + record(4, b'') + record(5, b''))
+
+        def read_exact(connection, size):
+            data = b''
+            while len(data) < size:
+                block = connection.recv(size - len(data))
+                if not block:
+                    raise RuntimeError('Hestia PHP-FPM closed the opcache request.')
+                data += block
+            return data
+
+        output = bytearray()
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+            connection.settimeout(10)
+            connection.connect(str(endpoint))
+            connection.sendall(request)
+            while True:
+                header = read_exact(connection, 8)
+                version, kind, request_id, size, padding, _ = struct.unpack('!BBHHBB', header)
+                if version != 1 or request_id != 1:
+                    raise RuntimeError('Invalid Hestia PHP-FPM response.')
+                payload = read_exact(connection, size)
+                if padding:
+                    read_exact(connection, padding)
+                if kind == 6:
+                    output.extend(payload)
+                    if len(output) > 16384:
+                        raise RuntimeError('Oversized Hestia PHP-FPM response.')
+                elif kind == 3:
+                    if len(payload) < 4 or struct.unpack('!I', payload[:4])[0] != 0:
+                        raise RuntimeError('Hestia PHP-FPM rejected opcache invalidation.')
+                    break
+        if output.partition(b'\r\n\r\n')[2].strip() != b'OK':
+            raise RuntimeError('Hestia PHP-FPM did not invalidate the addon route.')
+    finally:
+        os.unlink(filename)
 
 
 def mkdir_owned(path, mode):
@@ -200,6 +272,7 @@ def _install_locked():
     }
     release = RELEASES / ('release-' + secrets.token_hex(8))
     release.mkdir(mode=0o755)
+    route_written = False
     try:
         for directory in ('src', 'panel'):
             shutil.copytree(SOURCE / directory, release / directory,
@@ -226,6 +299,7 @@ def _install_locked():
         ROUTE.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
         mkdir_owned(ROUTE, 0o755)
         write(ROUTE / 'index.php', route_text(release), 0o644)
+        route_written = True
         for name in ASSETS:
             write(ROUTE / name,
                   '// Managed by ' + ID + '\n' + (release / 'panel' / name).read_text(encoding='utf-8'),
@@ -245,22 +319,24 @@ def _install_locked():
             os.replace(temporary, SUDOERS)
         finally:
             temporary.unlink(missing_ok=True)
+        if old is not None:
+            invalidate_panel_route()
         try:
-            if old is not None and old != release and owned_dir(old):
-                shutil.rmtree(old)
             for candidate in RELEASES.iterdir():
-                if candidate != release and candidate.is_dir() and owned_dir(candidate):
+                if candidate not in (release, old) and candidate.is_dir() and owned_dir(candidate):
                     shutil.rmtree(candidate)
         except OSError as exc:
             print(f'Warning: old addon release needs cleanup: {exc}', file=sys.stderr)
         print('Installed Reseller for Hestia.')
     except Exception:
+        rollback_invalidation_needed = False
         if ACTIVE.is_symlink() and ACTIVE.resolve() == release:
             if old is not None and old.is_dir():
                 restore = ACTIVE.with_name('.reseller-for-hestia-restore-' + secrets.token_hex(5))
                 restore.symlink_to(old, target_is_directory=True)
                 os.replace(restore, ACTIVE)
                 write(ROUTE / 'index.php', route_text(old), 0o644)
+                rollback_invalidation_needed = route_written
                 for name in ASSETS:
                     previous = previous_assets[name]
                     if previous is not None:
@@ -278,7 +354,13 @@ def _install_locked():
                     path.unlink(missing_ok=True)
                 if ROUTE.exists() and owned_dir(ROUTE):
                     shutil.rmtree(ROUTE)
-        shutil.rmtree(release, ignore_errors=True)
+        try:
+            if rollback_invalidation_needed:
+                invalidate_panel_route()
+        except Exception:
+            print('Warning: addon release retained until PHP-FPM cache clears.', file=sys.stderr)
+        else:
+            shutil.rmtree(release, ignore_errors=True)
         raise
 
 

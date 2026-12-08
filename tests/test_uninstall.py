@@ -82,6 +82,15 @@ class UninstallTests(unittest.TestCase):
         self.assertTrue((self.paths['ROUTE'] / 'foreign.php').exists())
         self.assertTrue(self.paths['STATE'].exists())
 
+    def test_refuses_unmanaged_release_directory(self):
+        foreign = self.paths['RELEASES'] / 'foreign'
+        foreign.mkdir()
+        (foreign / 'keep.txt').write_text('unmanaged')
+        with self.assertRaisesRegex(RuntimeError, 'unmanaged addon release'):
+            manage.uninstall()
+        self.assertTrue((foreign / 'keep.txt').is_file())
+        self.assertTrue((self.native / 'user.conf').is_file())
+
     def test_static_assets_are_owned_and_removed(self):
         for name in manage.ASSETS:
             (self.paths['ROUTE'] / name).write_text('// Managed by ' + manage.ID + '\n')
@@ -120,8 +129,9 @@ class UninstallTests(unittest.TestCase):
         with patch.object(manage.pwd, 'getpwnam',
                           return_value=types.SimpleNamespace(pw_name='hestiaweb')):
             with patch.object(manage.subprocess, 'run', side_effect=fake_run):
-                with self.assertRaises(subprocess.CalledProcessError):
-                    manage.install()
+                with patch.object(manage, 'invalidate_panel_route'):
+                    with self.assertRaises(subprocess.CalledProcessError):
+                        manage.install()
         self.assertEqual(self.paths['ACTIVE'].resolve(), old)
         self.assertEqual((self.paths['ROUTE'] / 'index.php').read_text(), original_route)
         self.assertEqual((self.paths['ROUTE'] / 'upload.js').read_text(), old_asset)
@@ -129,6 +139,38 @@ class UninstallTests(unittest.TestCase):
             if name != 'upload.js':
                 self.assertFalse((self.paths['ROUTE'] / name).exists(), name)
         self.assertEqual([path for path in self.paths['RELEASES'].iterdir() if path.is_dir()], [old])
+
+    @unittest.skipUnless(os.name == 'posix' and os.geteuid() == 0,
+                         'Linux installer and symlink boundary required')
+    def test_failed_opcache_invalidation_keeps_both_releases_available(self):
+        hestia = self.paths['HESTIA']
+        for name in ('web/inc/main.php', 'web/templates/includes/js.php', 'bin/v-add-user'):
+            path = hestia / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text('fixture\n')
+        old = self.paths['RELEASES'] / 'release-old'
+        (old / 'panel').mkdir(parents=True)
+        (old / '.addon-owner').write_text(manage.ID + '\n')
+        (old / 'panel/menu.js').write_text('// Managed by ' + manage.ID + '\n')
+        self.paths['ACTIVE'].symlink_to(old, target_is_directory=True)
+        (self.paths['ROUTE'] / 'index.php').write_text(manage.route_text(old))
+        original_route = (self.paths['ROUTE'] / 'index.php').read_text()
+
+        def fake_run(args, *unused, **kwargs):
+            return subprocess.CompletedProcess(args, 0, stdout='', stderr='')
+
+        with patch.object(manage.pwd, 'getpwnam',
+                          return_value=types.SimpleNamespace(pw_name='hestiaweb')):
+            with patch.object(manage.subprocess, 'run', side_effect=fake_run):
+                with patch.object(manage, 'invalidate_panel_route',
+                                  side_effect=RuntimeError('FPM unavailable')):
+                    with self.assertRaisesRegex(RuntimeError, 'FPM unavailable'):
+                        manage.install()
+        self.assertEqual(self.paths['ACTIVE'].resolve(), old)
+        self.assertEqual((self.paths['ROUTE'] / 'index.php').read_text(), original_route)
+        releases = [path for path in self.paths['RELEASES'].iterdir() if path.is_dir()]
+        self.assertEqual(len(releases), 2)
+        self.assertIn(old, releases)
 
     def test_pending_web_ip_change_blocks_uninstall_until_recovered(self):
         database = sqlite3.connect(self.paths['STATE'] / 'state.sqlite3')

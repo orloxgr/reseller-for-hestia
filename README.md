@@ -48,7 +48,7 @@ Uninstall removes the addon code, route, assets, menu entry, sudo rule and state
 - WEB and MAIL Let's Encrypt issuance still needs a public-domain test. B2 and legacy Google backup providers also need real-provider tests.
 - The addon refuses an individual WEB, DNS or MAIL domain deletion if Hestia's native deletion would match another domain name.
 
-The code passed automated unit and security checks without skips on an isolated Linux Hestia lab. Real reseller sessions covered customer isolation, major resource flows, install, upgrade and clean uninstall. These results do not replace the remaining release checks.
+The code passed automated unit and security checks without skips on Linux Hestia labs. Real reseller sessions covered customer isolation, major resource flows, install, live-customer addon upgrade and clean uninstall, including on a server with existing users and addons. These results do not replace the remaining release checks.
 
 Run the local checks with:
 
