@@ -494,10 +494,12 @@ $allowed = $state['allowed_packages'] ?? [];
 $selectedCustomer = is_string($_GET['customer'] ?? null) ? $_GET['customer'] : '';
 $selectedCustomerSuspended = false;
 $selectedCustomerVisible = false;
+$selectedCustomerRow = [];
 foreach (($state['customers'] ?? []) as $customer) {
     if (($customer['username'] ?? '') === $selectedCustomer) {
         $selectedCustomerVisible = true;
         $selectedCustomerSuspended = !empty($customer['suspended']);
+        $selectedCustomerRow = $customer;
         break;
     }
 }
@@ -505,7 +507,12 @@ if ($role === 'reseller' && $selectedCustomer !== '' && !$selectedCustomerVisibl
     http_response_code(404);
     exit('Customer unavailable.');
 }
-$view = is_string($_GET['view'] ?? null) ? $_GET['view'] : 'web';
+$view = is_string($_GET['view'] ?? null) ? $_GET['view'] : ($selectedCustomer === '' ? 'user' : 'web');
+if ($role === 'reseller' && $selectedCustomer === '' &&
+    !in_array($view, ['user', 'web', 'dns', 'mail', 'db', 'cron', 'backup'], true)) {
+    http_response_code(404);
+    exit('Customer service unavailable.');
+}
 $activeTab = $view;
 foreach ([
     'web' => ['web-domain', 'web-logs', 'quick-apps', 'quick-app'],
@@ -543,6 +550,20 @@ $profile = null;
 $sshKeys = null;
 $apiKeys = null;
 $terminal = null;
+$aggregateResources = null;
+$serviceTotals = ['web_count' => 0, 'dns_count' => 0, 'mail_count' => 0,
+                  'db_count' => 0, 'cron_count' => 0, 'backup_count' => 0];
+foreach (($state['customers'] ?? []) as $customer) {
+    if (($customer['status'] ?? '') !== 'active') continue;
+    foreach ($serviceTotals as $counter => $_) {
+        $value = $customer[$counter] ?? '0';
+        if (is_scalar($value) && ctype_digit((string) $value)) $serviceTotals[$counter] += (int) $value;
+    }
+}
+if ($role === 'reseller' && $selectedCustomer === '' && $view !== 'user') {
+    $aggregateResources = $bridge(['actor' => $actor, 'action' => 'resource-list-all',
+                                   'kind' => $view, 'page' => $filePage]);
+}
 if ($role === 'reseller' && $selectedCustomer !== '') {
     if ($view === 'cron') {
         $cron = $bridge(['actor' => $actor, 'action' => 'cron-list', 'customer' => $selectedCustomer]);
@@ -598,27 +619,31 @@ if ($role === 'reseller' && $selectedCustomer !== '') {
 .reseller-main .units-table-cell{overflow-wrap:anywhere}.reseller-main .reseller-cell-label{font-weight:600;margin-right:.25rem}.reseller-main .units-table-heading-cell{font-weight:600}.reseller-main .actions{display:flex;flex-wrap:wrap;gap:.4rem;align-items:center}.reseller-main .units-table-row-actions{visibility:visible}.reseller-main .units-table-row-action form{margin:0}.reseller-main .units-table-row-action button.units-table-row-action-link{font:inherit;color:inherit;cursor:pointer}.reseller-main .units-table-row-action summary.units-table-row-action-link{cursor:pointer;list-style:none}.reseller-main .units-table-row-action summary.units-table-row-action-link::-webkit-details-marker{display:none}.reseller-main .units-table-row-action details[open] form{display:flex;position:absolute;z-index:1;align-items:end;padding:1rem;background:var(--color-background,#fff);border:1px solid var(--rp-border);box-shadow:0 2px 10px rgb(0 0 0 / 20%)}.reseller-main .units-table-row-action details[open] .form-select{min-width:140px}
 .reseller-main .notice{padding:.75rem 1rem;border-left:4px solid var(--alert-success-color,#5ea64c);background:color-mix(in srgb,var(--alert-success-color,#5ea64c) 12%,var(--color-background,#fff));border-radius:var(--border-radius-base,4px)}.reseller-main .notice.error{border-left-color:var(--alert-danger-color,#ec6c6c);background:color-mix(in srgb,var(--alert-danger-color,#ec6c6c) 12%,var(--color-background,#fff))}.reseller-main .muted{color:var(--color-text,#777)}.reseller-main details{margin:.5rem 0}.reseller-main summary{cursor:pointer}
 .reseller-primary-nav .main-menu-list{display:flex;flex-wrap:nowrap;justify-content:space-between;overflow-x:auto}.reseller-primary-nav .main-menu-item{flex:1 0 0;min-width:130px}.reseller-primary-nav .main-menu-item-link{box-sizing:border-box;min-height:112px}.reseller-primary-nav .main-menu-stats{margin-top:.5rem}
-.reseller-main .reseller-customer-header{border:0;padding:0;margin:.5rem 0 1rem}.reseller-customer-header .reseller-back{display:inline-block;margin-bottom:.5rem}.reseller-customer-header h2{margin-bottom:1rem}
+.reseller-main .reseller-customer-header{border:0;padding:0;margin:.5rem 0 1rem}.reseller-customer-header h2{margin-bottom:1rem}
+.reseller-user-list .reseller-main{max-width:1440px}.reseller-user-list .reseller-customer-list{border:0;padding-top:0}.reseller-customer-list .units-table-heading-cell{min-width:160px}.reseller-customer-list .units-table-heading-cell p{margin:.15rem 0 0;font-weight:400}.reseller-customer-list .reseller-customer-status{display:block;color:var(--color-text,#777)}.reseller-customer-list .units-table-cell.compact{text-align:center}.reseller-customer-list .units-table-badge{display:inline-block}.reseller-user-list .toolbar-sorting form{display:flex;align-items:center;gap:.45rem}.reseller-user-list .toolbar-sorting label{white-space:nowrap}.reseller-user-list .toolbar-sorting .form-select{min-width:110px}
+.reseller-customer-toolbar .toolbar-inner{display:flex;align-items:center;gap:1rem;flex-wrap:wrap}.reseller-customer-toolbar .toolbar-right{display:flex;align-items:center;gap:1rem;margin-left:auto;flex-wrap:wrap}.reseller-customer-toolbar .toolbar-sorting,.reseller-customer-toolbar .toolbar-search{display:block;float:none;width:auto;margin:0}.reseller-customer-toolbar .toolbar-sorting form,.reseller-customer-toolbar .toolbar-search form{display:flex;align-items:center;gap:.4rem;margin:0}.reseller-customer-toolbar .toolbar-sorting .form-select{width:125px;min-width:125px}.reseller-customer-toolbar .toolbar-search .form-control{width:190px;min-width:150px}.reseller-customer-toolbar .toolbar-input-submit{position:static;display:inline-flex;align-items:center;justify-content:center;min-width:32px;height:32px}.reseller-customer-list .units-table-heading-cell{line-height:1.35}.reseller-customer-list .units-table-heading-cell p{display:block;margin-top:.3rem}
 @media(max-width:640px){.reseller-main{margin:1rem auto}.reseller-page .top-bar-usage{display:none}.reseller-tools-nav{overflow-x:auto;scrollbar-width:thin}.reseller-tools-list{width:max-content}.reseller-tools-nav .top-bar-menu-link{width:32px;height:32px}.reseller-primary-nav .main-menu-item{min-width:92px}.reseller-primary-nav .main-menu-item-link{min-height:80px}.reseller-primary-nav .main-menu-stats{display:none}}
 .terminal-screen{height:420px;background:#10151d;padding:.5rem;overflow:hidden}.terminal-screen .xterm{height:100%;position:relative;cursor:text;user-select:none}.terminal-screen .xterm-helpers{position:absolute;top:0;z-index:5}.terminal-screen .xterm-helper-textarea{position:absolute;left:-9999em;top:0;width:0;height:0;margin:0;padding:0;border:0;opacity:0;resize:none;overflow:hidden}.terminal-screen .xterm-viewport{position:absolute;inset:0;overflow-y:scroll;background:#10151d}.terminal-screen .xterm-screen{position:relative}.terminal-screen .xterm-screen canvas{position:absolute;top:0;left:0}.terminal-screen .xterm-char-measure-element{position:absolute;left:-9999em;top:0;visibility:hidden}.terminal-screen .xterm-accessibility:not(.debug),.terminal-screen .xterm-message{position:absolute;inset:0;z-index:10;color:transparent;pointer-events:none}.terminal-screen .live-region{position:absolute;left:-9999px;width:1px;height:1px;overflow:hidden}
 </style>
 </head>
-<body class="app reseller-page <?= (!empty($_SESSION['userTheme']) ? $_SESSION['userTheme'] : ($_SESSION['THEME'] ?? '')) === 'dark' ? 'reseller-theme-dark' : '' ?>">
+<body class="app reseller-page <?= $role === 'reseller' && $selectedCustomer === '' && $view === 'user' ? 'reseller-user-list' : '' ?> <?= (!empty($_SESSION['userTheme']) ? $_SESSION['userTheme'] : ($_SESSION['THEME'] ?? '')) === 'dark' ? 'reseller-theme-dark' : '' ?>">
 <header class="app-header"><div class="top-bar"><div class="container top-bar-inner"><div class="top-bar-left"><a href="/" class="top-bar-logo" aria-label="Hestia Control Panel"><img src="/images/logo-header.svg" alt="Hestia" width="54" height="29"></a><div class="top-bar-usage"><div class="top-bar-usage-inner"><span class="top-bar-usage-item"><i class="fas fa-user" aria-hidden="true"></i> <span class="u-text-bold"><?= $escape($actor) ?></span></span><?php if ($selectedCustomer !== ''): ?><span class="top-bar-usage-item">/ <?= $escape($selectedCustomer) ?></span><?php endif; ?></div></div></div><div class="top-bar-right">
 <?php if ($role === 'reseller' && $selectedCustomer !== ''): ?>
 <nav class="top-bar-menu reseller-tools-nav" aria-label="Customer tools"><ul class="top-bar-menu-list reseller-tools-list">
-<?php foreach (['terminal' => ['Terminal', 'fa-terminal'], 'history' => ['History', 'fa-clock-rotate-left'], 'logins' => ['Logins', 'fa-user-clock'], 'notifications' => ['Notices', 'fa-bell'], 'files' => ['Files', 'fa-folder-open'], 'account' => ['Account', 'fa-circle-user'], 'stats' => ['Statistics', 'fa-chart-line']] as $tab => [$label, $icon]): ?>
+<?php foreach (['notifications' => ['Notices', 'fa-bell'], 'files' => ['Files', 'fa-folder'], 'account' => ['Account', 'fa-circle-user'], 'stats' => ['Statistics', 'fa-chart-line'], 'terminal' => ['Terminal', 'fa-terminal'], 'history' => ['History', 'fa-clock-rotate-left'], 'logins' => ['Logins', 'fa-user-clock']] as $tab => [$label, $icon]): ?>
 <li class="top-bar-menu-item"><a class="top-bar-menu-link <?= $activeTab === $tab ? 'active' : '' ?>" href="?customer=<?= rawurlencode($selectedCustomer) ?>&amp;view=<?= rawurlencode($tab) ?>" title="<?= $escape($label) ?>" aria-label="<?= $escape($label) ?> for <?= $escape($selectedCustomer) ?>" <?= $activeTab === $tab ? 'aria-current="page"' : '' ?>><i class="fas <?= $escape($icon) ?>" aria-hidden="true"></i></a></li>
 <?php endforeach; ?>
 <?php if (($_SESSION['HIDE_DOCS'] ?? 'no') !== 'yes'): ?><li class="top-bar-menu-item"><a class="top-bar-menu-link" href="https://hestiacp.com/docs/" target="_blank" rel="noopener" title="Help" aria-label="Hestia help"><i class="fas fa-circle-question" aria-hidden="true"></i></a></li><?php endif; ?>
 </ul></nav>
 <?php endif; ?>
 <a class="top-bar-menu-link" href="/" title="Back to Hestia"><i class="fas fa-arrow-right-from-bracket" aria-hidden="true"></i><span class="u-hidden">Back to Hestia</span></a></div></div></div>
-<?php if ($role === 'reseller' && $selectedCustomer !== ''): ?>
+<?php if ($role === 'reseller'): ?>
 <nav class="main-menu reseller-primary-nav" aria-label="Customer services"><div class="container"><ul class="main-menu-list">
-<?php foreach (['web' => ['WEB', 'fa-earth-americas', 'Domains'], 'dns' => ['DNS', 'fa-book-atlas', 'Zones'], 'mail' => ['MAIL', 'fa-envelopes-bulk', 'Domains'], 'db' => ['DB', 'fa-database', 'Databases'], 'cron' => ['CRON', 'fa-clock', 'Jobs'], 'backup' => ['BACKUP', 'fa-file-zipper', 'Backups']] as $tab => [$label, $icon, $caption]): if (empty($services[$tab])) continue; ?>
-<li class="main-menu-item"><a class="main-menu-item-link <?= $activeTab === $tab ? 'active' : '' ?>" href="?customer=<?= rawurlencode($selectedCustomer) ?>&amp;view=<?= rawurlencode($tab) ?>" <?= $activeTab === $tab ? 'aria-current="page"' : '' ?>><p class="main-menu-item-label"><?= $escape($label) ?><i class="fas <?= $escape($icon) ?>" aria-hidden="true"></i></p><ul class="main-menu-stats"><li><?= $escape($caption) ?></li></ul></a></li>
-<?php endforeach; ?></ul></div></nav>
+<li class="main-menu-item"><a class="main-menu-item-link <?= $activeTab === 'user' ? 'active' : '' ?>" href="/plugins/reseller/" <?= $activeTab === 'user' ? 'aria-current="page"' : '' ?>><p class="main-menu-item-label">USER<i class="fas fa-users" aria-hidden="true"></i></p><ul class="main-menu-stats"><li>customers: <?= $escape(count($state['customers'] ?? [])) ?> / <?= $escape($state['max_users'] ?? '') ?></li></ul></a></li>
+<?php foreach (['web' => ['WEB', 'fa-earth-americas', 'domains', 'web_count'], 'dns' => ['DNS', 'fa-book-atlas', 'zones', 'dns_count'], 'mail' => ['MAIL', 'fa-envelopes-bulk', 'domains', 'mail_count'], 'db' => ['DB', 'fa-database', 'databases', 'db_count'], 'cron' => ['CRON', 'fa-clock', 'jobs', 'cron_count'], 'backup' => ['BACKUP', 'fa-file-zipper', 'backups', 'backup_count']] as $tab => [$label, $icon, $caption, $counter]): if (empty($services[$tab])) continue; ?>
+<li class="main-menu-item"><a class="main-menu-item-link <?= $activeTab === $tab ? 'active' : '' ?>" href="?<?= $selectedCustomer !== '' ? 'customer=' . rawurlencode($selectedCustomer) . '&amp;' : '' ?>view=<?= rawurlencode($tab) ?>" <?= $activeTab === $tab ? 'aria-current="page"' : '' ?>><p class="main-menu-item-label"><?= $escape($label) ?><i class="fas <?= $escape($icon) ?>" aria-hidden="true"></i></p><ul class="main-menu-stats"><li><?= $escape($caption) ?>: <?= $escape($selectedCustomer !== '' ? ($selectedCustomerRow[$counter] ?? '0') : $serviceTotals[$counter]) ?></li></ul></a></li>
+<?php endforeach; ?>
+</ul></div></nav>
 <?php endif; ?>
 </header>
 <main class="app-content reseller-main">
@@ -680,6 +705,7 @@ if ($role === 'reseller' && $selectedCustomer !== '') {
 <?php endif; ?>
 <?php else: ?>
 <?php if ($selectedCustomer === ''): ?>
+<?php if ($view === 'user'): ?>
 <?php if (($_GET['add'] ?? '') === 'customer'): ?>
 <div class="toolbar"><div class="toolbar-inner"><div class="toolbar-buttons"><a class="button button-secondary button-back" href="/plugins/reseller/"><i class="fas fa-arrow-left icon-blue" aria-hidden="true"></i> Back</a></div></div></div>
 <section class="reseller-resource-create"><div class="form-container"><h2>Create customer</h2><p class="muted">Allowed packages: <?= $escape(implode(', ', $allowed)) ?></p>
@@ -691,23 +717,14 @@ if ($role === 'reseller' && $selectedCustomer !== '') {
 <label class="form-label">Package<select class="form-select" name="package" required><?php foreach ($allowed as $package): ?><option value="<?= $escape($package) ?>"><?= $escape($package) ?></option><?php endforeach; ?></select></label>
 <button class="button" <?= $readOnly ? 'disabled' : '' ?>>Create</button></form></div></section>
 <?php else: ?>
-<div class="toolbar"><div class="toolbar-inner"><div class="toolbar-buttons"><a class="button button-secondary" href="?add=customer"><i class="fas fa-circle-plus icon-green" aria-hidden="true"></i> Add customer</a></div></div></div>
-<?php if (!empty($state['pending_operations'])): ?><section><h2>Pending customer operations</h2><p class="muted">An administrator must review these Hestia accounts before the customer can be used again.</p><ul><?php foreach ($state['pending_operations'] as $pending): ?><li><?= $escape($pending['username'] ?? '') ?> — <?= $escape($pending['kind'] ?? '') ?> — <?= $escape($pending['native'] ?? '') ?></li><?php endforeach; ?></ul></section><?php endif; ?>
-<section><h2>Customers</h2><div class="units-table" role="table"><div class="units-table-header" role="row"><div class="units-table-cell" role="columnheader">Username</div><div class="units-table-cell" role="columnheader">Package</div><div class="units-table-cell" role="columnheader">Status</div><div class="units-table-cell" role="columnheader">Actions</div></div>
-<?php foreach (($state['customers'] ?? []) as $customer): $username = $customer['username'] ?? ''; ?><div class="units-table-row" role="row">
-<div class="units-table-cell" role="cell"><a href="?customer=<?= rawurlencode((string) $username) ?>"><?= $escape($username) ?></a></div><div class="units-table-cell" role="cell"><?= $escape($customer['package'] ?? '') ?></div><div class="units-table-cell" role="cell"><?= $escape(($customer['status'] ?? '') === 'active' ? (!empty($customer['suspended']) ? 'Suspended' : 'Active') : (($customer['status'] ?? '') === 'deletion_pending' ? 'Deletion pending review' : (($customer['status'] ?? '') === 'web_ip_pending' ? 'WEB IP recovery needed' : (($customer['status'] ?? '') === 'dkim_pending' ? 'DKIM recovery needed' : 'Account changed')))) ?></div>
-<div class="units-table-cell" role="cell"><ul class="units-table-row-actions">
-<?php if (($customer['status'] ?? '') === 'active'): ?>
-<li class="units-table-row-action"><form method="post"><input type="hidden" name="token" value="<?= $escape($token) ?>"><input type="hidden" name="customer" value="<?= $escape($username) ?>"><input type="hidden" name="action" value="<?= !empty($customer['suspended']) ? 'unsuspend' : 'suspend' ?>"><button class="units-table-row-action-link" title="<?= !empty($customer['suspended']) ? 'Restore' : 'Suspend' ?> customer" <?= $readOnly ? 'disabled' : '' ?>><i class="fas <?= !empty($customer['suspended']) ? 'fa-play icon-green' : 'fa-pause icon-highlight' ?>" aria-hidden="true"></i><span class="u-hide-desktop"><?= !empty($customer['suspended']) ? 'Restore' : 'Suspend' ?></span></button></form></li>
-<li class="units-table-row-action"><details><summary class="units-table-row-action-link" title="Change package"><i class="fas fa-box icon-orange" aria-hidden="true"></i><span class="u-hide-desktop">Change package</span></summary><form method="post"><input type="hidden" name="token" value="<?= $escape($token) ?>"><input type="hidden" name="customer" value="<?= $escape($username) ?>"><input type="hidden" name="action" value="change-package"><select class="form-select" name="package" aria-label="Package for <?= $escape($username) ?>"><?php foreach ($allowed as $package): ?><option value="<?= $escape($package) ?>" <?= ($customer['package'] ?? '') === $package ? 'selected' : '' ?>><?= $escape($package) ?></option><?php endforeach; ?></select><button class="button" <?= $readOnly ? 'disabled' : '' ?>>Change</button></form></details></li>
-<li class="units-table-row-action"><details><summary class="units-table-row-action-link" title="Delete customer"><i class="fas fa-trash icon-red" aria-hidden="true"></i><span class="u-hide-desktop">Delete</span></summary><form method="post"><input type="hidden" name="token" value="<?= $escape($token) ?>"><input type="hidden" name="customer" value="<?= $escape($username) ?>"><input type="hidden" name="action" value="delete-customer"><label class="form-label">Type <?= $escape($username) ?><input class="form-control" name="confirm" required></label><button class="button" <?= $readOnly ? 'disabled' : '' ?>>Delete permanently</button></form></details></li>
+<?php require __DIR__ . '/customer_list.php'; ?>
 <?php endif; ?>
-</ul></div></div><?php endforeach; ?>
-</div></section>
+<?php else: ?>
+<?php require __DIR__ . '/aggregate_resources.php'; ?>
 <?php endif; ?>
 <?php endif; ?>
 <?php if ($selectedCustomer !== ''): ?>
-<section class="reseller-customer-header"><a class="reseller-back" href="/plugins/reseller/">← Customers</a><h2 class="u-hide-desktop"><?= $escape($selectedCustomer) ?></h2></section>
+<section class="reseller-customer-header"><h2 class="u-hide-desktop"><?= $escape($selectedCustomer) ?></h2></section>
 <?php if ($resources !== null):
     $resourceTemplates = [
         'web-domain' => '/web_domain.php', 'web-logs' => '/web_logs.php',

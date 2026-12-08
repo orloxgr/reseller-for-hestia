@@ -2344,6 +2344,39 @@ class Service:
             raise Refused('Too many Let’s Encrypt aliases.')
         return result
 
+    def aggregate_resources(self, actor, request):
+        kind = request.get('kind')
+        if kind not in ('web', 'dns', 'mail', 'db', 'cron', 'backup'):
+            raise Refused('Unknown customer service.')
+        if not self.services().get(kind):
+            raise Refused('Customer service is unavailable.')
+        page = request.get('page', 0)
+        if type(page) is not int or not 0 <= page <= 1000:
+            raise Refused('Invalid customer service page.')
+        page_size = 50
+        offset = page * page_size
+        rows = []
+        unavailable = []
+        total = 0
+        for owner in self.db.execute('SELECT username FROM customers WHERE reseller=? ORDER BY username',
+                                     (actor,)):
+            username = owner['username']
+            try:
+                self.customer(username, actor)
+                if kind == 'cron':
+                    items = self.dispatch(dict(actor=actor, action='cron-list', customer=username))['jobs']
+                else:
+                    items = self._public_resource(kind, self._resource(username, kind))
+            except Refused:
+                unavailable.append(username)
+                continue
+            for name, item in sorted(items.items()):
+                if offset <= total < offset + page_size:
+                    rows.append(dict(customer=username, name=name, item=item))
+                total += 1
+        return dict(kind=kind, rows=rows, page=page, page_size=page_size,
+                    total=total, unavailable_customers=unavailable)
+
     def resources(self, actor, request):
         username = identifier(request.get('customer'), USER, 'customer')
         customer_fields = self.customer(username, actor)
@@ -4665,7 +4698,19 @@ class Service:
             try:
                 fields = self.customer(row['username'], actor)
                 customers.append(dict(username=row['username'], package=fields.get('PACKAGE', ''),
-                                      suspended=fields.get('SUSPENDED') == 'yes', status='active'))
+                                      suspended=fields.get('SUSPENDED') == 'yes', status='active',
+                                      name=fields.get('NAME', ''), email=fields.get('CONTACT', ''),
+                                      ips=fields.get('IP_OWNED', '0'),
+                                      disk_used=fields.get('U_DISK', '0'),
+                                      disk_limit=fields.get('DISK_QUOTA', 'unlimited'),
+                                      bandwidth_used=fields.get('U_BANDWIDTH', '0'),
+                                      bandwidth_limit=fields.get('BANDWIDTH', 'unlimited'),
+                                      web_count=fields.get('U_WEB_DOMAINS', '0'),
+                                      dns_count=fields.get('U_DNS_DOMAINS', '0'),
+                                      mail_count=fields.get('U_MAIL_DOMAINS', '0'),
+                                      db_count=fields.get('U_DATABASES', '0'),
+                                      cron_count=fields.get('U_CRON_JOBS', '0'),
+                                      backup_count=fields.get('U_BACKUPS', '0')))
             except Refused:
                 pending = self._pending(row['username'])
                 web_ip_pending = self.db.execute('SELECT 1 FROM web_ip_changes WHERE customer=?',
@@ -4811,6 +4856,8 @@ class Service:
             return self.terminal(actor, request)
         if action in ('resource-list', 'resource-change'):
             return self.resources(actor, request)
+        if action == 'resource-list-all':
+            return self.aggregate_resources(actor, request)
         if action == 'database-export-start':
             return self.database_export_start(actor, request)
         if action == 'database-sso':

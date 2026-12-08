@@ -1,0 +1,45 @@
+<?php
+declare(strict_types=1);
+
+if (empty($aggregateResources['ok'])): ?>
+<p class="notice error"><?= $escape($aggregateResources['error'] ?? 'Customer services are unavailable.') ?></p>
+<?php return; endif;
+$aggregateLabels = ['web' => 'WEB domains', 'dns' => 'DNS zones', 'mail' => 'MAIL domains',
+                    'db' => 'Databases', 'cron' => 'CRON jobs', 'backup' => 'Backups'];
+$detailViews = ['web' => 'web-domain', 'dns' => 'dns-domain', 'mail' => 'mail-domain',
+                'db' => 'db', 'cron' => 'cron', 'backup' => 'backup-detail'];
+$page = (int) ($aggregateResources['page'] ?? 0);
+$pageSize = (int) ($aggregateResources['page_size'] ?? 50);
+$total = (int) ($aggregateResources['total'] ?? 0);
+?>
+<section class="reseller-aggregate-list">
+<h2><?= $escape($aggregateLabels[$view] ?? $view) ?> <small class="muted"><?= $escape($total) ?></small></h2>
+<?php if (!empty($aggregateResources['unavailable_customers'])): ?><p class="notice error">Some customer accounts require review: <?= $escape(implode(', ', $aggregateResources['unavailable_customers'])) ?></p><?php endif; ?>
+<?php if (!$total): ?><p class="muted">No <?= $escape(strtolower($aggregateLabels[$view] ?? 'resources')) ?> for your customers.</p><?php else: ?>
+<div class="units-table" role="table"><div class="units-table-header" role="row"><div class="units-table-cell" role="columnheader">Name</div><div class="units-table-cell" role="columnheader">Customer</div><div class="units-table-cell" role="columnheader">Details</div></div>
+<?php foreach (($aggregateResources['rows'] ?? []) as $row):
+    if (!is_array($row) || !is_array($row['item'] ?? null)) continue;
+    $customerName = (string) ($row['customer'] ?? '');
+    $name = (string) ($row['name'] ?? '');
+    $item = $row['item'];
+    $detailUrl = '?customer=' . rawurlencode($customerName) . '&amp;view=' . rawurlencode($detailViews[$view]);
+    if (in_array($view, ['web', 'dns', 'mail'], true)) $detailUrl .= '&amp;domain=' . rawurlencode($name);
+    if ($view === 'backup') $detailUrl .= '&amp;backup=' . rawurlencode($name);
+    $parts = [];
+    if ($view === 'web') $parts = ['IP: ' . ($item['IP'] ?? ''), 'PHP: ' . ($item['BACKEND'] ?? ''), 'SSL: ' . ($item['SSL'] ?? '')];
+    elseif ($view === 'dns') $parts = ['IP: ' . ($item['IP'] ?? ''), 'Records: ' . ($item['RECORDS'] ?? '')];
+    elseif ($view === 'mail') $parts = ['Accounts: ' . ($item['ACCOUNTS'] ?? ''), 'Disk: ' . ($item['U_DISK'] ?? '') . ' MB'];
+    elseif ($view === 'db') $parts = ['Type: ' . ($item['TYPE'] ?? ''), 'Host: ' . ($item['HOST'] ?? '')];
+    elseif ($view === 'cron') {
+        $command = (string) ($item['CMD'] ?? '');
+        $parts = [($item['MIN'] ?? '') . ' ' . ($item['HOUR'] ?? '') . ' ' . ($item['DAY'] ?? '') . ' ' . ($item['MONTH'] ?? '') . ' ' . ($item['WDAY'] ?? ''),
+                  strlen($command) > 120 ? substr($command, 0, 120) . '…' : $command];
+    }
+    elseif ($view === 'backup') $parts = ['Date: ' . ($item['DATE'] ?? ''), 'Size: ' . ($item['SIZE'] ?? '')];
+    if (($item['SUSPENDED'] ?? '') === 'yes') $parts[] = 'Suspended';
+?><div class="units-table-row" role="row"><div class="units-table-cell units-table-heading-cell" role="cell"><a href="<?= $detailUrl ?>"><?= $escape($name) ?></a></div><div class="units-table-cell" role="cell"><a href="?customer=<?= rawurlencode($customerName) ?>"><?= $escape($customerName) ?></a></div><div class="units-table-cell" role="cell"><?= $escape(implode(' · ', $parts)) ?></div></div><?php endforeach; ?>
+</div>
+<div class="units-table-footer"><p><?= $escape(min($total, $page * $pageSize + 1)) ?>–<?= $escape(min($total, ($page + 1) * $pageSize)) ?> of <?= $escape($total) ?></p>
+<?php if ($page > 0): ?><a href="?view=<?= rawurlencode($view) ?>&amp;page=<?= $escape($page - 1) ?>">Previous</a><?php endif; ?>
+<?php if (($page + 1) * $pageSize < $total): ?><a href="?view=<?= rawurlencode($view) ?>&amp;page=<?= $escape($page + 1) ?>">Next</a><?php endif; ?></div>
+<?php endif; ?></section>

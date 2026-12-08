@@ -37,9 +37,12 @@ class AuthorizationTests(unittest.TestCase):
             'resellerone': ('reseller-1', {'ROLE': 'user', 'SUSPENDED': 'no'}),
             'resellertwo': ('reseller-2', {'ROLE': 'user', 'SUSPENDED': 'no'}),
             'clientone': ('client-1', {'ROLE': 'user', 'PACKAGE': 'basic', 'SUSPENDED': 'no',
+                                      'NAME': 'Owned Customer', 'CONTACT': 'owned@example.test',
+                                      'U_WEB_DOMAINS': '2', 'U_DISK': '128',
                                       'DNS_DOMAINS': 'unlimited', 'U_DNS_DOMAINS': '0',
                                       'MAIL_DOMAINS': 'unlimited', 'U_MAIL_DOMAINS': '0'}),
             'clienttwo': ('client-2', {'ROLE': 'user', 'PACKAGE': 'basic', 'SUSPENDED': 'no',
+                                      'NAME': 'Foreign Customer', 'CONTACT': 'foreign@example.test',
                                       'DNS_DOMAINS': 'unlimited', 'U_DNS_DOMAINS': '0',
                                       'MAIL_DOMAINS': 'unlimited', 'U_MAIL_DOMAINS': '0'}),
         }
@@ -103,6 +106,11 @@ class AuthorizationTests(unittest.TestCase):
     def test_foreign_customer_cannot_be_read_or_mutated(self):
         inventory = self.request('resellerone', 'inventory')
         self.assertEqual([item['username'] for item in inventory['customers']], ['clientone'])
+        self.assertEqual(inventory['customers'][0]['name'], 'Owned Customer')
+        self.assertEqual(inventory['customers'][0]['email'], 'owned@example.test')
+        self.assertEqual(inventory['customers'][0]['web_count'], '2')
+        self.assertEqual(inventory['customers'][0]['disk_used'], '128')
+        self.assertNotIn('foreign@example.test', json.dumps(inventory))
         for action in ('suspend', 'unsuspend', 'delete-customer', 'change-package',
                        'fs-list', 'account-view', 'account-change'):
             with self.subTest(action=action), self.assertRaises(reseller.Refused):
@@ -111,6 +119,25 @@ class AuthorizationTests(unittest.TestCase):
         with self.assertRaises(reseller.Refused):
             self.service.download(dict(actor='resellerone', action='fs-download',
                                        customer='clienttwo', path='private.txt'))
+
+    def test_aggregate_resources_only_reads_owned_customers(self):
+        calls = []
+        def native_resources(username, kind):
+            calls.append((username, kind))
+            return {'owned.example': {'IP': '192.0.2.1', 'SSL': 'yes'}}
+        with mock.patch.object(self.service, 'services', return_value={'web': True}), \
+             mock.patch.object(self.service, '_resource', side_effect=native_resources):
+            result = self.request('resellerone', 'resource-list-all', kind='web')
+            self.assertEqual([(row['customer'], row['name']) for row in result['rows']],
+                             [('clientone', 'owned.example')])
+            self.assertEqual(calls, [('clientone', 'web')])
+            with self.assertRaises(reseller.Refused):
+                self.request('admin', 'resource-list-all', kind='web')
+            with self.assertRaises(reseller.Refused):
+                self.request('resellerone', 'resource-list-all', kind='account')
+            with self.assertRaises(reseller.Refused):
+                self.request('resellerone', 'resource-list-all', kind='web', page=-1)
+            self.assertEqual(calls, [('clientone', 'web')])
 
     def test_incremental_snapshots_follow_admin_policy_and_customer_ownership(self):
         key = self.service.hestia / 'data/users/clientone/restic.conf'
