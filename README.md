@@ -17,7 +17,7 @@ When an administrator enables Hestia's native phpMyAdmin SSO, a reseller can ope
 The same flow was tested with a separate MariaDB server registered as a Hestia database host and configured in phpMyAdmin; the reseller created a remote database and SSO selected the matching server.
 A suspended customer cannot start phpMyAdmin SSO, even from a previously opened form; the link returns when the customer is restored.
 Resellers can set each customer's native default list sort order to date or name from the account view.
-The source archive passed all 88 unit and security checks on the isolated Linux lab without skipped tests. The Web Terminal also passed real reseller panel and customer UID tests, including foreign-reseller denial, concurrent opens, configuration and shell revocation, and install/uninstall locking. A real Chrome session opened the terminal, ran a command, closed it and navigated to Files and DB.
+The source archive passed all 89 unit and security checks on the isolated Linux lab without skipped tests. The Web Terminal also passed real reseller panel and customer UID tests, including foreign-reseller denial, concurrent opens, configuration and shell revocation, and install/uninstall locking. A real Chrome session opened the terminal, ran a command, closed it and navigated to Files and DB. An injected validation failure during an addon upgrade restored the previous code, route and static assets; retry and uninstall passed.
 
 ## Install
 

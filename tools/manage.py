@@ -185,9 +185,14 @@ def _install_locked():
         raise RuntimeError('Hestia custom script directory is unavailable.')
     mkdir_owned(RELEASES, 0o755)
     mkdir_owned(STATE, 0o700)
+    old = ACTIVE.resolve() if ACTIVE.is_symlink() else None
+    previous_assets = {
+        name: (ROUTE / name).read_text(encoding='utf-8')
+        if ROUTE.exists() and (ROUTE / name).is_file() else None
+        for name in ASSETS
+    }
     release = RELEASES / ('release-' + secrets.token_hex(8))
     release.mkdir(mode=0o755)
-    old = ACTIVE.resolve() if ACTIVE.is_symlink() else None
     try:
         for directory in ('src', 'panel'):
             shutil.copytree(SOURCE / directory, release / directory,
@@ -250,11 +255,9 @@ def _install_locked():
                 os.replace(restore, ACTIVE)
                 write(ROUTE / 'index.php', route_text(old), 0o644)
                 for name in ASSETS:
-                    previous = old / 'panel' / name
-                    if previous.is_file():
-                        write(ROUTE / name,
-                              '// Managed by ' + ID + '\n' + previous.read_text(encoding='utf-8'),
-                              0o644)
+                    previous = previous_assets[name]
+                    if previous is not None:
+                        write(ROUTE / name, previous, 0o644)
                     else:
                         (ROUTE / name).unlink(missing_ok=True)
                 if (old / 'panel/menu.js').is_file():

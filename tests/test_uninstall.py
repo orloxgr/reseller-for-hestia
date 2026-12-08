@@ -4,6 +4,7 @@ import importlib.util
 import os
 from pathlib import Path
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import time
@@ -92,6 +93,42 @@ class UninstallTests(unittest.TestCase):
         manage.uninstall()
         self.assertFalse(self.paths['ROUTE'].exists())
         self.assertTrue((self.native / 'user.conf').exists())
+
+    @unittest.skipUnless(os.name == 'posix' and os.geteuid() == 0,
+                         'Linux installer and symlink boundary required')
+    def test_failed_upgrade_restores_previous_static_assets(self):
+        hestia = self.paths['HESTIA']
+        for name in ('web/inc/main.php', 'web/templates/includes/js.php', 'bin/v-add-user'):
+            path = hestia / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text('fixture\n')
+        old = self.paths['RELEASES'] / 'release-old'
+        (old / 'panel').mkdir(parents=True)
+        (old / '.addon-owner').write_text(manage.ID + '\n')
+        (old / 'panel/menu.js').write_text('// Managed by ' + manage.ID + '\n')
+        self.paths['ACTIVE'].symlink_to(old, target_is_directory=True)
+        (self.paths['ROUTE'] / 'index.php').write_text(manage.route_text(old))
+        original_route = (self.paths['ROUTE'] / 'index.php').read_text()
+        old_asset = '// Managed by ' + manage.ID + '\nold upload script\n'
+        (self.paths['ROUTE'] / 'upload.js').write_text(old_asset)
+
+        def fake_run(args, *unused, **kwargs):
+            if args[0] == '/usr/sbin/visudo':
+                raise subprocess.CalledProcessError(1, args)
+            return subprocess.CompletedProcess(args, 0, stdout='', stderr='')
+
+        with patch.object(manage.pwd, 'getpwnam',
+                          return_value=types.SimpleNamespace(pw_name='hestiaweb')):
+            with patch.object(manage.subprocess, 'run', side_effect=fake_run):
+                with self.assertRaises(subprocess.CalledProcessError):
+                    manage.install()
+        self.assertEqual(self.paths['ACTIVE'].resolve(), old)
+        self.assertEqual((self.paths['ROUTE'] / 'index.php').read_text(), original_route)
+        self.assertEqual((self.paths['ROUTE'] / 'upload.js').read_text(), old_asset)
+        for name in manage.ASSETS:
+            if name != 'upload.js':
+                self.assertFalse((self.paths['ROUTE'] / name).exists(), name)
+        self.assertEqual([path for path in self.paths['RELEASES'].iterdir() if path.is_dir()], [old])
 
     def test_pending_web_ip_change_blocks_uninstall_until_recovered(self):
         database = sqlite3.connect(self.paths['STATE'] / 'state.sqlite3')
