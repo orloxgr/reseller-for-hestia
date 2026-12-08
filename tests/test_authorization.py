@@ -1158,6 +1158,7 @@ class AuthorizationTests(unittest.TestCase):
                 return json.dumps(['default', 'gmail'])
             if args[0] == 'v-list-sys-config':
                 return json.dumps({'config': {'DNS_CLUSTER_SYSTEM': cluster['value'],
+                                              'SUPPORT_DNSSEC': 'yes',
                                               'POLICY_USER_EDIT_DNS_TEMPLATES': dns_templates_allowed['value'],
                                               'ANTISPAM_SYSTEM': 'spamd',
                                               'ANTIVIRUS_SYSTEM': ''}})
@@ -1281,7 +1282,8 @@ class AuthorizationTests(unittest.TestCase):
             if args[0] == 'v-list-dnssec-public-key':
                 return json.dumps({'site.example': key})
             if args[0] == 'v-list-sys-config':
-                return json.dumps({'config': {'DNS_CLUSTER_SYSTEM': 'hestia-zone'}})
+                return json.dumps({'config': {'DNS_CLUSTER_SYSTEM': 'hestia-zone',
+                                              'SUPPORT_DNSSEC': 'yes'}})
             return ''
         self.service.runner = runner
         request = dict(customer='clientone', kind='dns-domain', domain='site.example')
@@ -1405,6 +1407,61 @@ class AuthorizationTests(unittest.TestCase):
         self.assertEqual(self.commands, [('v-add-dns-domain', 'clientone',
                                           'site.example', '192.0.2.10',
                                           'ns1.site.example', 'ns2.site.example')])
+
+    def test_dns_creation_matches_native_advanced_options_and_policy(self):
+        policy = {'templates': 'yes', 'dnssec': 'yes', 'fail_ttl': False}
+        def runner(*args):
+            self.commands.append(args)
+            if args[0] == 'v-list-sys-config':
+                return json.dumps({'config': {
+                    'DNS_CLUSTER_SYSTEM': 'hestia-zone',
+                    'SUPPORT_DNSSEC': policy['dnssec'],
+                    'POLICY_USER_EDIT_DNS_TEMPLATES': policy['templates']}})
+            if args[0] == 'v-list-dns-templates':
+                return json.dumps(['default', 'custom'])
+            if args[0] == 'v-list-dns-domains':
+                return '{}'
+            if args[0] == 'v-change-dns-domain-ttl' and policy['fail_ttl']:
+                raise reseller.Refused('native failure')
+            return ''
+        self.service.runner = runner
+        listing = self.request('resellerone', 'resource-list', customer='clientone', kind='dns')
+        self.assertTrue(listing['dnssec_available'])
+        self.assertEqual(listing['templates'], ['default', 'custom'])
+        base = dict(customer='clientone', kind='dns', operation='add',
+                    domain='site.example', ip='192.0.2.10',
+                    ns1='ns1.site.example', ns2='ns2.site.example')
+        for invalid in ({'dnssec': 'yes;id'}, {'dnssec': 'yes'}, {'template': 'missing'},
+                        {'exp': '2027-02-30'}, {'ttl': '0'}, {'ttl': 300}):
+            with self.subTest(invalid=invalid), self.assertRaises(reseller.Refused):
+                self.request('resellerone', 'resource-change', **(base | invalid))
+        self.assertFalse(any(args[0] == 'v-add-dns-domain' for args in self.commands))
+        with self.assertRaises(reseller.Refused):
+            self.request('resellertwo', 'resource-change', **(base | {'dnssec': 'yes'}))
+        self.request('resellerone', 'resource-change', **(base | {
+            'ns1': 'ns1.provider.test', 'ns2': 'ns2.provider.test',
+            'dnssec': 'yes', 'template': 'custom', 'exp': '2027-12-08', 'ttl': '300'}))
+        self.assertIn(('v-add-dns-domain', 'clientone', 'site.example', '192.0.2.10',
+                       'ns1.provider.test', 'ns2.provider.test', '', '', '', '', '', '',
+                       '', 'yes'), self.commands)
+        self.assertIn(('v-change-dns-domain-tpl', 'clientone', 'site.example', 'custom'),
+                      self.commands)
+        self.assertIn(('v-change-dns-domain-exp', 'clientone', 'site.example', '2027-12-08'),
+                      self.commands)
+        self.assertIn(('v-change-dns-domain-ttl', 'clientone', 'site.example', '300'),
+                      self.commands)
+        self.assertIn(('v-change-dns-domain-dnssec', 'clientone', 'site.example', 'yes'),
+                      self.commands)
+        policy['templates'] = 'no'
+        policy['dnssec'] = 'no'
+        before = sum(args[0] == 'v-add-dns-domain' for args in self.commands)
+        for invalid in ({'template': 'custom'}, {'dnssec': 'yes'}):
+            with self.subTest(policy=invalid), self.assertRaises(reseller.Refused):
+                self.request('resellerone', 'resource-change', **(base | invalid))
+        self.assertEqual(sum(args[0] == 'v-add-dns-domain' for args in self.commands), before)
+        policy['fail_ttl'] = True
+        with self.assertRaisesRegex(reseller.Refused, 'zone was created'):
+            self.request('resellerone', 'resource-change', **(base | {'ttl': '600'}))
 
     def test_mail_autoreply_requires_owned_account_and_safe_message(self):
         account_state = {'AUTOREPLY': 'no'}

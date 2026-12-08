@@ -1686,7 +1686,9 @@ class Service:
 
     def _dnssec_available(self):
         config = self._json_cli('v-list-sys-config').get('config')
-        return isinstance(config, dict) and config.get('DNS_CLUSTER_SYSTEM') == 'hestia-zone'
+        return (isinstance(config, dict) and
+                config.get('DNS_CLUSTER_SYSTEM') == 'hestia-zone' and
+                config.get('SUPPORT_DNSSEC') == 'yes')
 
     def _dnssec_public_key(self, username, domain):
         data = self._json_cli('v-list-dnssec-public-key', username, domain)
@@ -2466,6 +2468,16 @@ class Service:
                 item = self._mail_domain(username, domain)
                 return dict(customer=username, kind=kind, domain=domain,
                             records=self._mail_dns_records(username, domain, item))
+            if kind == 'dns':
+                templates_editable = self._user_policy_enabled('POLICY_USER_EDIT_DNS_TEMPLATES')
+                return dict(customer=username, kind=kind,
+                            items=self._public_resource(kind, self._resource(username, kind)),
+                            dnssec_available=self._dnssec_available(),
+                            templates_editable=templates_editable,
+                            default_template=customer_fields.get('DNS_TEMPLATE', ''),
+                            templates=(self._options_cli('v-list-dns-templates',
+                                                         r'[A-Za-z0-9_-]{1,64}')
+                                       if templates_editable else []))
             if kind == 'web':
                 available = self._web_ips(username)
                 services = self.services()
@@ -2805,7 +2817,55 @@ class Service:
                         nameservers.append(self._domain(value))
                 if nameservers and (len(nameservers) < 2 or len(set(nameservers)) != len(nameservers)):
                     raise Refused('Specify at least two distinct DNS name servers.')
-                self.runner('v-add-dns-domain', username, domain, ip, *nameservers)
+                dnssec = identifier(request.get('dnssec', 'no'),
+                                    re.compile(r'^(?:yes|no)$'), 'DNSSEC')
+                if dnssec == 'yes' and not self._dnssec_available():
+                    raise Refused('DNSSEC is not enabled for this Hestia server.')
+                if dnssec == 'yes' and any(ns == domain or ns.endswith('.' + domain)
+                                           for ns in nameservers):
+                    raise Refused('Create in-zone name-server A records before enabling DNSSEC.')
+                template = request.get('template', '')
+                if not isinstance(template, str):
+                    raise Refused('Invalid DNS template.')
+                if template:
+                    template = identifier(template, re.compile(r'^[A-Za-z0-9_-]{1,64}$'),
+                                          'DNS template')
+                    if not self._user_policy_enabled('POLICY_USER_EDIT_DNS_TEMPLATES'):
+                        raise Refused('Hestia server policy does not allow users to edit DNS templates.')
+                    if template not in self._options_cli('v-list-dns-templates',
+                                                         r'[A-Za-z0-9_-]{1,64}'):
+                        raise Refused('DNS template is unavailable in Hestia.')
+                exp = request.get('exp', '')
+                if not isinstance(exp, str):
+                    raise Refused('Invalid expiration date.')
+                if exp:
+                    exp = identifier(exp, re.compile(r'^\d{4}-\d{2}-\d{2}$'), 'expiration date')
+                    try:
+                        date.fromisoformat(exp)
+                    except ValueError as exc:
+                        raise Refused('Invalid expiration date.') from exc
+                ttl = request.get('ttl', '')
+                if not isinstance(ttl, str):
+                    raise Refused('Invalid TTL.')
+                if ttl:
+                    ttl = identifier(ttl, re.compile(r'^[1-9][0-9]{0,7}$'), 'TTL')
+                if dnssec == 'yes':
+                    self.runner('v-add-dns-domain', username, domain, ip,
+                                *nameservers, *([''] * (8 - len(nameservers))), '', 'yes')
+                else:
+                    self.runner('v-add-dns-domain', username, domain, ip, *nameservers)
+                try:
+                    if template and template != customer_fields.get('DNS_TEMPLATE', ''):
+                        self.runner('v-change-dns-domain-tpl', username, domain, template)
+                    if exp:
+                        self.runner('v-change-dns-domain-exp', username, domain, exp)
+                    if ttl and ttl != '14400':
+                        self.runner('v-change-dns-domain-ttl', username, domain, ttl)
+                    if dnssec == 'yes':
+                        self.runner('v-change-dns-domain-dnssec', username, domain, 'yes')
+                except Refused as exc:
+                    raise Refused('DNS zone was created, but an advanced setting failed. '
+                                  'Review the zone before retrying.') from exc
             elif operation in ('delete', 'suspend', 'unsuspend'):
                 current = self._resource(username, 'dns', domain)
                 self._confirm(request, domain) if operation == 'delete' else None
