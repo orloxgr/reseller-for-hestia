@@ -7,6 +7,7 @@ An independent reseller addon for [HestiaCP](https://hestiacp.com/). An administ
 ## Features
 
 - Manage customer accounts and approved hosting packages without giving resellers Hestia administrator access.
+- Admin package approvals govern new customer accounts and package changes. Revoking an approval does not silently change existing native Hestia accounts.
 - Follow the signed-in user's Hestia theme, including the built-in dark theme, using Hestia's own stylesheets without changing them.
 - Manage customer WEB, DNS, MAIL, databases, cron jobs, backups, files and account settings. WEB domains can use a selected IP and optionally create their DNS zone and MAIL domain. WEB and MAIL domains can generate self-signed certificates. Customers can still sign in to their own Hestia accounts.
 - Optionally email new MAIL, FTP or database credentials to a recipient after a successful operation. The password is sent in plain text, as in Hestia's native forms.
