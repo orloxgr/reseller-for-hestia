@@ -84,6 +84,26 @@ class UninstallTests(unittest.TestCase):
         self.assertTrue((self.paths['ROUTE'] / 'foreign.php').exists())
         self.assertTrue(self.paths['STATE'].exists())
 
+    def test_refuses_unexpected_state_file(self):
+        foreign = self.paths['STATE'] / 'foreign-data'
+        foreign.write_text('leave this file alone\n')
+        with self.assertRaisesRegex(RuntimeError, 'unexpected addon state'):
+            manage.uninstall()
+        self.assertEqual(foreign.read_text(), 'leave this file alone\n')
+        self.assertTrue(self.paths['ROUTE'].exists())
+        self.assertTrue((self.native / 'user.conf').exists())
+
+    def test_open_terminal_session_blocks_uninstall(self):
+        database = sqlite3.connect(self.paths['STATE'] / 'state.sqlite3')
+        database.execute('CREATE TABLE terminal_sessions (id TEXT)')
+        database.execute('INSERT INTO terminal_sessions VALUES (?)', ('a' * 32,))
+        database.commit()
+        database.close()
+        with self.assertRaisesRegex(RuntimeError, 'Close Web Terminal sessions'):
+            manage.uninstall()
+        self.assertTrue(self.paths['STATE'].exists())
+        self.assertTrue((self.native / 'user.conf').exists())
+
     def test_refuses_unmanaged_release_directory(self):
         foreign = self.paths['RELEASES'] / 'foreign'
         foreign.mkdir()

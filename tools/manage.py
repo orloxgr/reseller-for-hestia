@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import pwd
+import re
 import secrets
 import shutil
 import socket
@@ -237,7 +238,7 @@ def operation_lock():
     try:
         fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     except FileExistsError:
-        check_file(path, marker)
+        check_file(path, marker, marker)
         fd = os.open(path, os.O_RDWR | os.O_NOFOLLOW)
     else:
         os.write(fd, marker.encode('ascii'))
@@ -452,7 +453,8 @@ def cleanup_failed_fresh_install():
         if not owned_dir(STATE) or entries not in ({MARKER}, {MARKER, LOCK_NAME}):
             return False
         if LOCK_NAME in entries:
-            check_file(STATE / LOCK_NAME, '# Managed by ' + ID + '\n')
+            check_file(STATE / LOCK_NAME, '# Managed by ' + ID + '\n',
+                       '# Managed by ' + ID + '\n')
     for path in (RELEASES, STATE):
         if path.exists():
             if path == STATE:
@@ -513,11 +515,67 @@ def require_no_pending_changes():
         connection.close()
 
 
+def check_state_for_removal():
+    if not STATE.exists():
+        return
+    database = STATE / 'state.sqlite3'
+    if database.is_file() and not database.is_symlink():
+        connection = sqlite3.connect(f'file:{database}?mode=ro', uri=True)
+        try:
+            has_sessions = connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
+                                              "AND name='terminal_sessions'").fetchone()
+            if has_sessions and connection.execute('SELECT 1 FROM terminal_sessions LIMIT 1').fetchone():
+                raise RuntimeError('Close Web Terminal sessions before uninstall.')
+        finally:
+            connection.close()
+    allowed_files = {MARKER, LOCK_NAME, 'state.sqlite3',
+                     'state.sqlite3-wal', 'state.sqlite3-shm'}
+    allowed_dirs = {'uploads', 'terminals', 'database-exports'}
+    for path in STATE.iterdir():
+        if path.name in allowed_dirs:
+            if path.is_symlink() or not path.is_dir():
+                raise RuntimeError(f'Refusing unexpected addon state: {path}')
+            if path.name == 'database-exports' and any(path.iterdir()):
+                raise RuntimeError('Database export storage needs administrator review before uninstall.')
+            if path.name == 'terminals' and any(path.iterdir()):
+                raise RuntimeError('Close Web Terminal sessions before uninstall.')
+            if path.name == 'uploads':
+                database = STATE / 'state.sqlite3'
+                if database.is_symlink() or not database.is_file():
+                    raise RuntimeError('Upload state needs administrator review before uninstall.')
+                connection = sqlite3.connect(f'file:{database}?mode=ro', uri=True)
+                try:
+                    exists = connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
+                                                "AND name='uploads'").fetchone()
+                    tracked = ({row[0] for row in connection.execute('SELECT id FROM uploads')}
+                               if exists else set())
+                finally:
+                    connection.close()
+                for item in path.iterdir():
+                    if (item.name not in tracked or not re.fullmatch(r'[a-f0-9]{32}', item.name) or
+                            item.is_symlink() or not item.is_file()):
+                        raise RuntimeError('Upload state needs administrator review before uninstall.')
+                    info = item.stat()
+                    if info.st_nlink != 1 or (os.name == 'posix' and info.st_uid != 0):
+                        raise RuntimeError('Upload state needs administrator review before uninstall.')
+            continue
+        if path.name in allowed_files or re.fullmatch(r'customer-change-[A-Za-z][A-Za-z0-9_-]{0,29}\.lock', path.name):
+            if path.is_symlink() or not path.is_file():
+                raise RuntimeError(f'Refusing unexpected addon state: {path}')
+            if path.name not in (MARKER, LOCK_NAME):
+                info = path.stat()
+                if info.st_nlink != 1 or (os.name == 'posix' and info.st_uid != 0):
+                    raise RuntimeError(f'Refusing unexpected addon state: {path}')
+            continue
+        raise RuntimeError(f'Refusing unexpected addon state: {path}')
+
+
 def _uninstall_locked():
     check_targets()
     require_no_pending_changes()
     cleanup_archive_staging()
     cleanup_database_export_staging(uninstall=True)
+    check_state_for_removal()
     accounts = remaining_accounts()
     for path in (MENU, COMMAND, SUDOERS):
         path.unlink(missing_ok=True)

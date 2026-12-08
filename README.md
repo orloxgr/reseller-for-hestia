@@ -41,7 +41,7 @@ bash -o pipefail -c 'curl -fsSL https://raw.githubusercontent.com/orloxgr/resell
 sudo python3 /opt/reseller-for-hestia/tools/manage.py uninstall
 ```
 
-Uninstall removes the addon code, route, assets, menu entry, sudo rule and state. Native Hestia accounts and their content remain. Finish active file or database jobs and close Web Terminal sessions first. Recover any interrupted WEB IP or DKIM selector change from the reseller dashboard before uninstalling.
+Uninstall removes the addon code, route, assets, menu entry, sudo rule and state. Native Hestia accounts and their content remain. It refuses unknown files in addon state. Finish active file or database jobs and close Web Terminal sessions first. Recover any interrupted WEB IP or DKIM selector change from the reseller dashboard before uninstalling.
 
 ## Current limits
 
