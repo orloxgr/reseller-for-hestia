@@ -121,6 +121,8 @@ class AuthorizationTests(unittest.TestCase):
                                        customer='clienttwo', path='private.txt'))
 
     def test_aggregate_resources_only_reads_owned_customers(self):
+        self.service.db.execute('UPDATE resellers SET max_users=2 WHERE username=?',
+                                ('resellerone',))
         self.accounts['clientthree'] = ('client-3', {'ROLE': 'user', 'PACKAGE': 'basic',
                                                     'SUSPENDED': 'no'})
         self.service.db.execute('INSERT INTO customers VALUES (?,?,?)',
