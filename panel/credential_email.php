@@ -9,7 +9,20 @@ function reseller_credential_email(array $request, $recipient): ?array {
         !filter_var($recipient, FILTER_VALIDATE_EMAIL)) {
         throw new InvalidArgumentException('Enter a valid recipient email address.');
     }
-    if (($request['action'] ?? null) !== 'resource-change') {
+    $action = $request['action'] ?? null;
+    if ($action === 'create-customer' || $action === 'create-reseller') {
+        $username = $request[$action === 'create-customer' ? 'customer' : 'reseller'] ?? null;
+        $password = $request['password'] ?? null;
+        if (!is_string($username) || !is_string($password) || $password === '') {
+            throw new InvalidArgumentException('Credential email requires a new account and password.');
+        }
+        $html = static fn(string $value): string => htmlspecialchars($value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+        return ['to' => $recipient, 'subject' => 'Hestia account credentials',
+            'body' => "Hestia panel credentials\n" .
+                'Username: ' . $html($username) . "\n" .
+                'Password: ' . $html($password)];
+    }
+    if ($action !== 'resource-change') {
         throw new InvalidArgumentException('Credential email is not available for this operation.');
     }
     $kind = $request['kind'] ?? null;
@@ -52,4 +65,17 @@ function reseller_credential_email(array $request, $recipient): ?array {
         'Username: ' . $html($name) . "\n" .
         'Password: ' . $html($password);
     return ['to' => $recipient, 'subject' => 'Hestia account credentials', 'body' => $body];
+}
+
+/** Refuse to email a password when the backend did not confirm the intended account. */
+function reseller_credential_email_matches(array $request, array $result): bool {
+    $action = $request['action'] ?? null;
+    if ($action === 'create-customer' || $action === 'create-reseller') {
+        $field = $action === 'create-customer' ? 'customer' : 'reseller';
+        return is_string($request[$field] ?? null) &&
+            ($result[$field] ?? null) === $request[$field];
+    }
+    return $action === 'resource-change' &&
+        ($result['customer'] ?? null) === ($request['customer'] ?? null) &&
+        ($result['kind'] ?? null) === ($request['kind'] ?? null);
 }

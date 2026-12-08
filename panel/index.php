@@ -437,8 +437,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     ? 'File job started. Its status appears below.' : 'ZIP job started. Its status appears below.'))
                 : 'Operation completed.';
             if ($credentialEmail !== null) {
-                if (($result['customer'] ?? null) !== ($request['customer'] ?? null) ||
-                    ($result['kind'] ?? null) !== ($request['kind'] ?? null)) {
+                if (!reseller_credential_email_matches($request, $result)) {
                     http_response_code(502);
                     exit('Invalid credential email operation response.');
                 }
@@ -678,6 +677,7 @@ if ($role === 'reseller' && $selectedCustomer !== '') {
 <label class="form-label">Email<input class="form-control" name="email" type="email" required></label>
 <label class="form-label">Name<input class="form-control" name="name" required></label>
 <label class="form-label">Reseller account package<select class="form-select" name="panel_package" required><?php foreach ($packages as $package): ?><option value="<?= $escape($package) ?>"><?= $escape($package) ?></option><?php endforeach; ?></select></label>
+<label class="form-label">Email credentials to (optional)<input class="form-control" name="credential_email" type="email" maxlength="254" autocomplete="off"></label><p class="muted">The email contains the password in plain text.</p>
 <label class="form-label">Customer limit<input class="form-control" name="max_users" type="number" min="1" max="100000" value="10" required></label>
 <fieldset><legend>Packages available to customers</legend><?php foreach ($packages as $package): ?><label class="form-label"><input type="checkbox" name="allowed_packages[]" value="<?= $escape($package) ?>"> <?= $escape($package) ?></label><?php endforeach; ?></fieldset>
 <button class="button" <?= $readOnly ? 'disabled' : '' ?>>Create</button></form></section>
@@ -716,6 +716,7 @@ if ($role === 'reseller' && $selectedCustomer !== '') {
 <label class="form-label">Email<input class="form-control" name="email" type="email" required></label>
 <label class="form-label">Name<input class="form-control" name="name" required></label>
 <label class="form-label">Package<select class="form-select" name="package" required><?php foreach ($allowed as $package): ?><option value="<?= $escape($package) ?>"><?= $escape($package) ?></option><?php endforeach; ?></select></label>
+<label class="form-label">Email credentials to (optional)<input class="form-control" name="credential_email" type="email" maxlength="254" autocomplete="off"></label><p class="muted">The email contains the password in plain text.</p>
 <button class="button" <?= $readOnly ? 'disabled' : '' ?>>Create</button></form></div></section>
 <?php else: ?>
 <?php require __DIR__ . '/customer_list.php'; ?>

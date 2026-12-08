@@ -22,6 +22,14 @@ class CredentialEmailTests(unittest.TestCase):
                                 text=True, capture_output=True, check=True)
         return json.loads(result.stdout)
 
+    def matches(self, request, result):
+        code = ('require ' + json.dumps(str(PANEL)) + '; '
+                '$input = json_decode(stream_get_contents(STDIN), true); '
+                'echo json_encode(reseller_credential_email_matches($input[0], $input[1]));')
+        process = subprocess.run([PHP, '-r', code], input=json.dumps([request, result]),
+                                 text=True, capture_output=True, check=True)
+        return json.loads(process.stdout)
+
     def test_mail_address_and_password_are_escaped(self):
         request = dict(action='resource-change', kind='mail-accounts', operation='add',
                        customer='sample', domain='example.test', account='info',
@@ -43,6 +51,18 @@ class CredentialEmailTests(unittest.TestCase):
         self.assertIn('error', self.prepare(request, 'bad\r\naddress@example.test'))
         request.update(kind='db', operation='add', database='app', dbuser='writer')
         self.assertIn('sample_writer', self.prepare(request, 'recipient@example.test')['body'])
+
+    def test_new_panel_account_email_requires_matching_creation(self):
+        for action, field in [('create-customer', 'customer'), ('create-reseller', 'reseller')]:
+            with self.subTest(action=action):
+                request = dict(action=action, password='<new-secret>&', **{field: 'newuser'})
+                prepared = self.prepare(request, 'recipient@example.test')
+                self.assertEqual(prepared['to'], 'recipient@example.test')
+                self.assertIn('Username: newuser', prepared['body'])
+                self.assertIn('&lt;new-secret&gt;&amp;', prepared['body'])
+                self.assertTrue(self.matches(request, {field: 'newuser'}))
+                self.assertFalse(self.matches(request, {field: 'someoneelse'}))
+                self.assertFalse(self.matches(request, {}))
 
 
 if __name__ == '__main__':
