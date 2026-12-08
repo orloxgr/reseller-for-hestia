@@ -2197,6 +2197,31 @@ class Service:
     def _letsencrypt_key_algo(self, request):
         return self._field(request, 'key_algo', re.compile(r'^(ecdsa-256|ecdsa-384|rsa)$'))
 
+    def _generate_web_ssl(self, username, domain, item, request):
+        algorithm = self._letsencrypt_key_algo(request)
+        aliases = self._letsencrypt_aliases(item, request)
+        names = [domain, *([alias for alias in aliases.split(',') if alias] if aliases else [])]
+        if algorithm == 'rsa':
+            key_options = ['-newkey', 'rsa:4096']
+        else:
+            curve = 'prime256v1' if algorithm == 'ecdsa-256' else 'secp384r1'
+            key_options = ['-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:' + curve]
+        with tempfile.TemporaryDirectory(prefix='hst_reseller_ssl_') as folder:
+            certificate = Path(folder) / (domain + '.crt')
+            private_key = Path(folder) / (domain + '.key')
+            command = ['/usr/bin/openssl', 'req', '-x509', *key_options, '-sha256',
+                       '-nodes', '-days', '365', '-keyout', str(private_key),
+                       '-out', str(certificate), '-subj', '/CN=' + domain,
+                       '-addext', 'subjectAltName=' + ','.join('DNS:' + name for name in names)]
+            try:
+                result = subprocess.run(command, capture_output=True, timeout=60, check=False)
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                raise Refused('Certificate generation failed.') from exc
+            if result.returncode or not certificate.is_file() or not private_key.is_file():
+                raise Refused('Certificate generation failed.')
+            private_key.chmod(0o600)
+            self.runner('v-add-web-domain-ssl', username, domain, folder)
+
     def _letsencrypt_aliases(self, item, request):
         configured = item.get('ALIAS', '')
         selected = request.get('le_aliases', [])
@@ -2561,7 +2586,7 @@ class Service:
                     change = ('v-change-web-domain-tpl' if operation == 'template-web'
                               else 'v-change-web-domain-backend-tpl')
                     self.runner(change, username, domain, template)
-            elif operation in ('ssl-install', 'ssl-delete', 'letsencrypt-enable',
+            elif operation in ('ssl-install', 'ssl-generate', 'ssl-delete', 'letsencrypt-enable',
                                'letsencrypt-disable', 'ssl-force-enable',
                                'ssl-force-disable', 'ssl-hsts-enable', 'ssl-hsts-disable'):
                 item = self._web_domain(username, domain)
@@ -2569,6 +2594,10 @@ class Service:
                     if item.get('SSL') == 'yes':
                         raise Refused('Web SSL is already enabled.')
                     self._install_ssl('v-add-web-domain-ssl', username, domain, request)
+                elif operation == 'ssl-generate':
+                    if item.get('SSL') == 'yes':
+                        raise Refused('Web SSL is already enabled.')
+                    self._generate_web_ssl(username, domain, item, request)
                 elif operation == 'ssl-delete':
                     if item.get('SSL') != 'yes' or item.get('LETSENCRYPT') == 'yes':
                         raise Refused('Manual web SSL is not enabled.')
