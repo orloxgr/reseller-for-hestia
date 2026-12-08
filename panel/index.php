@@ -351,6 +351,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $message = isset($result['job_id'])
                 ? ($action === 'database-export-start' ? 'Database export started. Its status appears below.' : 'ZIP job started. Its status appears below.')
                 : 'Operation completed.';
+            if ($action === 'resource-change' && ($request['kind'] ?? '') === 'backup-incremental' &&
+                in_array($request['operation'] ?? '', ['create', 'restore', 'restore-item', 'restore-file'], true)) {
+                $message = 'Restic task scheduled in Hestia\'s backup queue. Check the result after the queue runs.';
+            }
             if ($action === 'account-change' &&
                 in_array($request['operation'] ?? '', ['twofa-enable', 'twofa-show'], true) &&
                 ($result['customer'] ?? null) === ($_GET['customer'] ?? null) &&

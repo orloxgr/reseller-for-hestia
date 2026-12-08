@@ -10,7 +10,12 @@ $url = '?customer=' . rawurlencode($selectedCustomer) . '&amp;view=backup-increm
 <section>
 <p><a href="?customer=<?= rawurlencode($selectedCustomer) ?>&amp;view=backup">Back to backups</a></p>
 <h2>Incremental snapshots</h2>
-<form method="post" action="<?= $url ?>"><input type="hidden" name="token" value="<?= $escape($token) ?>"><input type="hidden" name="customer" value="<?= $escape($selectedCustomer) ?>"><input type="hidden" name="action" value="resource-change"><input type="hidden" name="kind" value="backup-incremental"><input type="hidden" name="operation" value="create"><button <?= $readOnly ? 'disabled' : '' ?>>Schedule snapshot</button></form>
+<?php $nativeQueue = is_array($resources['native_queue'] ?? null) ? $resources['native_queue'] : []; ?>
+<?php if (!empty($nativeQueue['backup']) || !empty($nativeQueue['restore'])): ?>
+<p class="notice">Hestia has a <?= !empty($nativeQueue['backup']) ? 'snapshot' : '' ?><?= !empty($nativeQueue['backup']) && !empty($nativeQueue['restore']) ? ' and ' : '' ?><?= !empty($nativeQueue['restore']) ? 'restore' : '' ?> task for this customer in its backup queue. It may be waiting, running or awaiting retry after a failure. Refresh to check the queue; verify the snapshot or restored content when the task leaves it.</p>
+<?php endif; ?>
+<?php if (!empty($resources['snapshot_error'])): ?><p class="notice error">Snapshots are unavailable. Ask the administrator to inspect Hestia's backup log.</p><?php endif; ?>
+<form method="post" action="<?= $url ?>"><input type="hidden" name="token" value="<?= $escape($token) ?>"><input type="hidden" name="customer" value="<?= $escape($selectedCustomer) ?>"><input type="hidden" name="action" value="resource-change"><input type="hidden" name="kind" value="backup-incremental"><input type="hidden" name="operation" value="create"><button <?= $readOnly || !empty($resources['snapshot_error']) ? 'disabled' : '' ?>>Schedule snapshot</button></form>
 <table><thead><tr><th>Snapshot</th><th>Date</th><th>Host</th><th>Action</th></tr></thead><tbody>
 <?php foreach ($resources['snapshots'] as $snapshot):
     if (!is_array($snapshot) || !is_string($snapshot['id'] ?? null) ||

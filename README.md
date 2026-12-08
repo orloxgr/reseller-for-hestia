@@ -52,6 +52,7 @@ An interrupted WEB IP change must be recovered from the reseller dashboard befor
 
 The addon does not change existing Hestia files. It installs its own route, JavaScript assets and menu script and calls native Hestia commands through a backend that checks reseller ownership and package policy on every request. It uses no shared administrator API key. Customer accounts remain normal Hestia users and can sign in directly.
 When an administrator configures Hestia's Restic repository and enables incremental backups in a customer package, the reseller panel can schedule and browse snapshots, restore selected contents, and delete snapshots. Local-repository lab tests covered file, WEB, DNS, MAIL, DB, CRON, user-directory and full-snapshot restores, foreign-reseller denial, and cleanup of native deletion staging.
+The panel shows whether Hestia still has a snapshot or restore task for that customer in its backup queue. Scheduling does not mean the task has finished: verify the snapshot or restored content after it leaves the queue. A temporary repository outage and successful native retry were tested in the lab.
 
 Backups use Hestia's configured backup system. Remote archives can be fetched for download, and supported remote backups can be restored through Hestia's native queue.
 On hosts where AppArmor confines the native FTP client, ensure it can read Hestia's backup directory and verify that an FTP archive reaches the remote host. Hestia can list a remote backup even when its FTP upload fails.

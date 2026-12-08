@@ -85,6 +85,12 @@ class AuthorizationTests(unittest.TestCase):
         config = {'BACKUP_INCREMENTAL': 'yes', 'BACKUP_SYSTEM': 'local'}
         user = {'BACKUPS_INCREMENTAL': 'yes'}
         native_staging = []
+        queue = self.service.hestia / 'data/queue/backup.pipe'
+        queue.parent.mkdir(parents=True)
+        native_bin = self.service.hestia / 'bin'
+        queue.write_text(
+            f'{native_bin}/v-backup-user-restic clienttwo yes >> /tmp/other.log 2>&1\n'
+            f"{native_bin}/v-restore-user-restic 'clientone' '{snapshot}' '*' >> /tmp/restore.log 2>&1\n")
 
         def cli(command, *args):
             if command == 'v-list-sys-config':
@@ -115,6 +121,20 @@ class AuthorizationTests(unittest.TestCase):
             result = self.request('resellerone', 'resource-list', customer='clientone',
                                   kind='backup-incremental')
             self.assertEqual(result['snapshots'][0]['id'], snapshot)
+            self.assertEqual(result['native_queue'], {'backup': False, 'restore': True})
+            queue.write_text(f'{native_bin}/v-backup-user-restic clientone yes >> /tmp/backup.log 2>&1\n')
+            result = self.request('resellerone', 'resource-list', customer='clientone',
+                                  kind='backup-incremental')
+            self.assertEqual(result['native_queue'], {'backup': True, 'restore': False})
+            def unavailable(*args, **kwargs):
+                if args[0] == 'v-list-user-backups-restic':
+                    raise reseller.Refused('Hestia refused the operation.')
+                return run(*args, **kwargs)
+            with mock.patch.object(self.service, 'runner', side_effect=unavailable):
+                unavailable_result = self.request('resellerone', 'resource-list',
+                                                  customer='clientone', kind='backup-incremental')
+            self.assertTrue(unavailable_result['snapshot_error'])
+            self.assertTrue(unavailable_result['native_queue']['backup'])
             with self.assertRaises(reseller.Refused):
                 self.request('resellertwo', 'resource-list', customer='clientone',
                              kind='backup-incremental')

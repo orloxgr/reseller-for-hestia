@@ -1727,6 +1727,36 @@ class Service:
             snapshots.append(dict(id=snapshot, short_id=short, time=when, hostname=host))
         return snapshots
 
+    def _restic_queue(self, username):
+        path = self.hestia / 'data/queue/backup.pipe'
+        try:
+            fd = os.open(path, os.O_RDONLY | getattr(os, 'O_NONBLOCK', 0) |
+                         getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_CLOEXEC', 0))
+        except FileNotFoundError:
+            return dict(backup=False, restore=False)
+        except OSError as exc:
+            raise Refused('Hestia backup queue needs administrator review.') from exc
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_size > 1024 * 1024:
+                raise Refused('Hestia backup queue needs administrator review.')
+            contents = os.read(fd, 1024 * 1024 + 1)
+            if len(contents) > 1024 * 1024:
+                raise Refused('Hestia backup queue needs administrator review.')
+            lines = contents.decode('utf-8').splitlines()
+        except (OSError, UnicodeError) as exc:
+            raise Refused('Hestia backup queue needs administrator review.') from exc
+        finally:
+            os.close(fd)
+        base = re.escape(str(self.hestia / 'bin'))
+        user = re.escape(username)
+        backup = re.compile(rf'^{base}/v-backup-user-restic {user} yes >> ')
+        restore = re.compile(
+            rf"^{base}/v-restore-(?:user|web-domain|dns-domain|mail-domain|"
+            rf"database|cron-job|file)-restic '{user}' '[a-f0-9]{{64}}' ")
+        return dict(backup=any(backup.match(line) for line in lines),
+                    restore=any(restore.match(line) for line in lines))
+
     def _restic_snapshot(self, username, value):
         snapshot = identifier(value, RESTIC_ID, 'snapshot ID')
         if snapshot not in {item['id'] for item in self._restic_snapshots(username)}:
@@ -2101,8 +2131,17 @@ class Service:
                 return dict(customer=username, kind=kind,
                             exclusions=self._backup_exclusions(username))
             if kind == 'backup-incremental':
-                return dict(customer=username, kind=kind,
-                            snapshots=self._restic_snapshots(username))
+                self._restic_ready(username)
+                native_queue = self._restic_queue(username)
+                try:
+                    snapshots = self._restic_snapshots(username)
+                except Refused:
+                    if not any(native_queue.values()):
+                        raise
+                    return dict(customer=username, kind=kind, snapshots=[],
+                                native_queue=native_queue, snapshot_error=True)
+                return dict(customer=username, kind=kind, snapshots=snapshots,
+                            native_queue=native_queue)
             if kind == 'backup-incremental-detail':
                 snapshot = self._restic_snapshot(username, request.get('snapshot'))
                 return dict(customer=username, kind=kind, snapshot=snapshot,
