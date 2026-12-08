@@ -27,6 +27,8 @@ bash -o pipefail -c 'curl -fsSL https://raw.githubusercontent.com/orloxgr/resell
 
 The installer checks out the public repository in a temporary directory, installs the addon, and removes that checkout. Review the script at the same URL before running it as root. Upgrade and uninstall refuse changed addon-managed files; new releases also carry an inventory of their code files so unrelated content is not overwritten or removed.
 
+Verify the installed addon files at any time with `sudo python3 /opt/reseller-for-hestia/tools/manage.py check`. This read-only command reports missing or changed addon files and does not modify Hestia.
+
 Sign in to Hestia as an administrator, open **Reseller**, create a reseller and assign approved packages. The reseller then signs in with their own Hestia account and opens the same menu.
 
 ## Upgrade

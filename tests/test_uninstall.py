@@ -145,6 +145,14 @@ class UninstallTests(unittest.TestCase):
         (release / manage.RELEASE_MANIFEST).write_text(
             json.dumps(manage.release_inventory(release)) + '\n')
 
+        manage.check_installation()
+        missing_asset = self.paths['ROUTE'] / manage.ASSETS[0]
+        missing_content = missing_asset.read_text()
+        missing_asset.unlink()
+        with self.assertRaisesRegex(RuntimeError, 'Missing addon file'):
+            manage.check_installation()
+        missing_asset.write_text(missing_content)
+
         managed = [self.paths['MENU'], self.paths['COMMAND'], self.paths['SUDOERS'],
                    self.paths['ROUTE'] / 'index.php',
                    *(self.paths['ROUTE'] / name for name in manage.ASSETS)]

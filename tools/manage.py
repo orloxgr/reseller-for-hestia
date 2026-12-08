@@ -134,6 +134,21 @@ def check_targets():
             raise RuntimeError(f'Refusing unexpected file in addon route: {ROUTE}')
 
 
+def check_installation():
+    """Verify a complete installation without importing code from its release."""
+    check_targets()
+    if not ACTIVE.is_symlink():
+        raise RuntimeError('Reseller for Hestia is not installed.')
+    for path in (RELEASES, ROUTE, STATE):
+        if not owned_dir(path):
+            raise RuntimeError(f'Missing addon directory: {path}')
+    for path in (MENU, COMMAND, SUDOERS, ROUTE / 'index.php',
+                 *(ROUTE / name for name in ASSETS)):
+        if not path.is_file():
+            raise RuntimeError(f'Missing addon file: {path}')
+    print('Reseller for Hestia installation verified.')
+
+
 def write(path, content, mode):
     temporary = path.with_name('.' + path.name + '.' + secrets.token_hex(5))
     try:
@@ -640,9 +655,10 @@ def uninstall():
 def main():
     if os.geteuid() != 0:
         raise RuntimeError('Run as root.')
-    if len(sys.argv) != 2 or sys.argv[1] not in ('install', 'uninstall'):
-        raise RuntimeError('Usage: python3 tools/manage.py install|uninstall')
-    {'install': install, 'uninstall': uninstall}[sys.argv[1]]()
+    if len(sys.argv) != 2 or sys.argv[1] not in ('install', 'check', 'uninstall'):
+        raise RuntimeError('Usage: python3 tools/manage.py install|check|uninstall')
+    {'install': install, 'check': check_installation,
+     'uninstall': uninstall}[sys.argv[1]]()
 
 
 if __name__ == '__main__':
