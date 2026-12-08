@@ -130,6 +130,33 @@ class ArchiveTests(unittest.TestCase):
                 self.assertFalse((self.home / destination).exists())
         self.assertEqual((self.home / 'selected.zip').is_file(), True)
 
+    def test_one_full_list_page_can_be_selected(self):
+        names = [f'item{number:03d}.txt' for number in range(self.worker.LIST_PAGE_SIZE)]
+        for number, name in enumerate(names):
+            (self.home / name).write_text(str(number))
+        self.worker.operate(dict(home_fd=self.fd, action='fs-archive-create',
+                                 path=names[0], paths=names, destination='all.zip'))
+        with zipfile.ZipFile(self.home / 'all.zip') as archive:
+            self.assertEqual(len(archive.namelist()), 200)
+            self.assertEqual(archive.read(names[-1]), b'199')
+        streamed = io.BytesIO()
+        self.worker.selected_zip(self.fd, names, streamed)
+        with zipfile.ZipFile(io.BytesIO(streamed.getvalue())) as archive:
+            self.assertEqual(len(archive.namelist()), 200)
+            self.assertEqual(archive.read(names[-1]), b'199')
+        (self.home / 'copies').mkdir()
+        copied = self.worker.operate(dict(home_fd=self.fd, action='fs-batch-copy',
+                                          paths=names, destination='copies', job_id='a' * 32))
+        self.assertEqual(copied, dict(completed=200, total=200))
+        self.assertEqual((self.home / 'copies' / names[-1]).read_text(), '199')
+        overflow = names + ['all.zip']
+        with self.assertRaises(self.worker.Refused):
+            self.worker.selected_zip(self.fd, overflow, io.BytesIO())
+        with self.assertRaises(self.worker.Refused):
+            self.worker.operate(dict(home_fd=self.fd, action='fs-archive-create',
+                                     path=names[0], paths=overflow, destination='too-many.zip'))
+        self.assertFalse((self.home / 'too-many.zip').exists())
+
     def test_batch_copy_move_and_confirmed_delete(self):
         (self.home / 'note.txt').write_text('note')
         (self.home / 'media').mkdir()

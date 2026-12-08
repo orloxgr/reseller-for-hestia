@@ -14,6 +14,7 @@ An independent reseller addon for [HestiaCP](https://hestiacp.com/). An administ
 - Optionally email credentials when creating a reseller, customer, MAIL, FTP or database account, or changing a MAIL or FTP password. The email is requested only after a successful operation and contains the password in plain text, as in Hestia's native forms.
 - Use Hestia's available Quick Install apps, database tools, backup providers and optional Restic snapshots where configured by the administrator.
 - Upload and download files, browse and edit text files, search, preview images, stream selected items as a ZIP, and run ZIP and selected-file copy, move or delete jobs. A Web Terminal is available when Hestia enables it and the customer has an allowed shell.
+- Select up to one full Files page (200 files or folders) for ZIP and file jobs.
 - Restore a full backup or selected components through Hestia's native backup queue. The panel reports when a task is scheduled; completion must be checked after the queue runs.
 
 The addon checks customer ownership and package policy on each privileged request. It installs its own panel route, assets and backend, without modifying Hestia core files or using a shared administrator API key.
@@ -23,7 +24,7 @@ The addon checks customer ownership and package policy on each privileged reques
 Requires a local HestiaCP installation, Python 3, Git and root access. Tested with HestiaCP 1.10.9 and 1.10.10. On a test server:
 
 ```sh
-bash -o pipefail -c 'curl -fsSL https://raw.githubusercontent.com/orloxgr/reseller-for-hestia/v0.1.4/tools/bootstrap.sh | sudo sh -s -- install v0.1.4'
+bash -o pipefail -c 'curl -fsSL https://raw.githubusercontent.com/orloxgr/reseller-for-hestia/v0.1.5/tools/bootstrap.sh | sudo sh -s -- install v0.1.5'
 ```
 
 The installer checks out the specified release tag in a temporary directory, installs the addon, and removes that checkout. Review the script at the same URL before running it as root. Omitting the tag uses the latest development `main` branch. Upgrade and uninstall refuse changed addon-managed files; releases carry an inventory of their code files so unrelated content is not overwritten or removed.
@@ -35,7 +36,7 @@ Sign in to Hestia as an administrator, open **Reseller**, create a reseller and 
 ## Upgrade
 
 ```sh
-bash -o pipefail -c 'curl -fsSL https://raw.githubusercontent.com/orloxgr/reseller-for-hestia/v0.1.4/tools/bootstrap.sh | sudo sh -s -- upgrade v0.1.4'
+bash -o pipefail -c 'curl -fsSL https://raw.githubusercontent.com/orloxgr/reseller-for-hestia/v0.1.5/tools/bootstrap.sh | sudo sh -s -- upgrade v0.1.5'
 ```
 
 ## Uninstall

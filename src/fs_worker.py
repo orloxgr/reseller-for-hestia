@@ -24,6 +24,7 @@ MAX_ARCHIVE_DEPTH = 128
 JOB_ID = re.compile(r'^[a-f0-9]{32}$')
 BATCH_ACTIONS = ('fs-batch-copy', 'fs-batch-move', 'fs-batch-delete')
 LIST_PAGE_SIZE = 200
+MAX_SELECTED_ITEMS = LIST_PAGE_SIZE
 SEARCH_PAGE_SIZE = 100
 MAX_SEARCH_NODES = 50000
 MAX_SEARCH_MATCHES = 10000
@@ -319,8 +320,8 @@ def batch_cleanup(home_fd, destination, job_id):
 
 
 def batch_check(home_fd, paths, destination, action):
-    if action not in BATCH_ACTIONS or not isinstance(paths, list) or not 1 <= len(paths) <= 100:
-        raise Refused('Select between 1 and 100 files or folders.')
+    if action not in BATCH_ACTIONS or not isinstance(paths, list) or not 1 <= len(paths) <= MAX_SELECTED_ITEMS:
+        raise Refused(f'Select between 1 and {MAX_SELECTED_ITEMS} files or folders.')
     source_parts = [components(path) for path in paths]
     if len(set(paths)) != len(paths) or any(parts[:-1] != source_parts[0][:-1] for parts in source_parts):
         raise Refused('Choose distinct items from one folder.')
@@ -383,8 +384,8 @@ def batch_operate(request):
 def archive_create(home_fd, path, destination, job_id=None, paths=None):
     if paths is None:
         paths = [path]
-    if not isinstance(paths, list) or not 1 <= len(paths) <= 100:
-        raise Refused('Select between 1 and 100 files or folders.')
+    if not isinstance(paths, list) or not 1 <= len(paths) <= MAX_SELECTED_ITEMS:
+        raise Refused(f'Select between 1 and {MAX_SELECTED_ITEMS} files or folders.')
     source_parts = [components(source) for source in paths]
     if len(set(paths)) != len(paths) or any(parts[:-1] != source_parts[0][:-1] for parts in source_parts):
         raise Refused('Choose distinct items from one folder.')

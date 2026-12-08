@@ -148,7 +148,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'fs-do
     $paths = $_POST['paths'] ?? null;
     if ($readOnly || !is_string($_POST['token'] ?? null) ||
         !hash_equals((string) ($_SESSION['token'] ?? ''), $_POST['token']) ||
-        !is_string($customer) || !is_array($paths) || count($paths) < 1 || count($paths) > 100 ||
+        !is_string($customer) || !is_array($paths) || count($paths) < 1 || count($paths) > 200 ||
         count(array_filter($paths, 'is_string')) !== count($paths)) {
         http_response_code(403);
         exit('Selected download refused.');
@@ -345,9 +345,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
     if (in_array($action, ['fs-archive-create', 'fs-batch-copy', 'fs-batch-move', 'fs-batch-delete'], true) && isset($_POST['paths'])) {
         $paths = $_POST['paths'];
-        if (!is_array($paths) || count($paths) < 1 || count($paths) > 100 ||
+        if (!is_array($paths) || count($paths) < 1 || count($paths) > 200 ||
             count(array_filter($paths, 'is_string')) !== count($paths)) {
-            $failure = 'Select between 1 and 100 files or folders.';
+            $failure = 'Select between 1 and 200 files or folders.';
         } else {
             $request['paths'] = array_values($paths);
         }

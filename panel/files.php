@@ -48,7 +48,7 @@ $parentPath = str_contains($filePath, '/') ? substr($filePath, 0, (int) strrpos(
 </nav><?php endif; ?>
 <form id="reseller-file-selection" method="post" action="<?= $current ?>">
 <input type="hidden" name="token" value="<?= $escape($token) ?>"><input type="hidden" name="customer" value="<?= $escape($selectedCustomer) ?>">
-<p>Choose up to 100 files or folders from this page.</p>
+<p>Choose up to 200 files or folders from this page.</p>
 <label class="form-label">ZIP destination within home<input class="form-control" name="destination" value="<?= $escape($filePath === '' ? 'selected.zip' : $filePath . '/selected.zip') ?>"></label><button class="button" name="action" value="fs-archive-create" <?= $readOnly ? 'disabled' : '' ?>>Create ZIP</button>
 <button class="button" name="action" value="fs-download-selected" <?= $readOnly ? 'disabled' : '' ?>>Download selected ZIP</button>
 <p class="muted">For files being updated, use Create ZIP and download the completed file. A streamed ZIP can fail if a source changes during transfer.</p>

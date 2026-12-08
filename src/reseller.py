@@ -48,6 +48,7 @@ DNS_RECORD_TYPES = ('A', 'AAAA', 'CAA', 'CNAME', 'DNSKEY', 'DS', 'IPSECKEY',
 ARCHIVE_ACTIONS = ('fs-archive-create', 'fs-archive-extract')
 BATCH_ACTIONS = ('fs-batch-copy', 'fs-batch-move', 'fs-batch-delete')
 FILE_JOB_ACTIONS = (*ARCHIVE_ACTIONS, *BATCH_ACTIONS)
+MAX_SELECTED_FILES = 200
 ARCHIVE_ID = re.compile(r'^[a-f0-9]{32}$')
 RESTIC_ID = re.compile(r'^[a-f0-9]{64}$')
 RESOURCE_FIELDS = {
@@ -3689,8 +3690,8 @@ class Service:
         customer = identifier(request.get('customer'), USER, 'customer')
         paths = request.get('paths')
         if paths is not None:
-            if action not in ('fs-archive-create', *BATCH_ACTIONS) or not isinstance(paths, list) or not 1 <= len(paths) <= 100:
-                raise Refused('Select between 1 and 100 files or folders.')
+            if action not in ('fs-archive-create', *BATCH_ACTIONS) or not isinstance(paths, list) or not 1 <= len(paths) <= MAX_SELECTED_FILES:
+                raise Refused(f'Select between 1 and {MAX_SELECTED_FILES} files or folders.')
             paths = [file_path(value) for value in paths]
             if len(set(paths)) != len(paths) or len({value.rpartition('/')[0] for value in paths}) != 1:
                 raise Refused('Choose distinct items from one folder.')
@@ -3970,8 +3971,8 @@ class Service:
         if role != 'reseller':
             raise Refused('Reseller access required.')
         paths = request.get('paths')
-        if not isinstance(paths, list) or not 1 <= len(paths) <= 100:
-            raise Refused('Select between 1 and 100 files or folders.')
+        if not isinstance(paths, list) or not 1 <= len(paths) <= MAX_SELECTED_FILES:
+            raise Refused(f'Select between 1 and {MAX_SELECTED_FILES} files or folders.')
         paths = [file_path(path) for path in paths]
         if len(json.dumps(paths).encode('utf-8')) > 48000:
             raise Refused('Selected file paths are too long.')
