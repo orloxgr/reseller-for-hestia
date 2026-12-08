@@ -6,6 +6,11 @@ if (empty($resources['ok']) || !is_array($resources['rows'] ?? null)):
 <p class="notice error"><?= $escape($resources['error'] ?? 'Customer information is unavailable.') ?></p>
 <?php return; endif;
 $rows = array_reverse($resources['rows'], true);
+$page = max(0, (int) ($resources['page'] ?? 0));
+$pageSize = max(1, (int) ($resources['page_size'] ?? 100));
+$total = max(0, (int) ($resources['total'] ?? count($rows)));
+$lastPage = max(0, (int) ceil($total / $pageSize) - 1);
+$pageLink = '?customer=' . rawurlencode($selectedCustomer) . '&amp;view=' . rawurlencode($view) . '&amp;page=';
 $titles = ['stats' => 'Monthly statistics', 'history' => 'Activity history',
            'logins' => 'Login history', 'notifications' => 'Notifications'];
 $columns = [
@@ -60,5 +65,11 @@ $metrics = ['PACKAGE' => 'Package', 'IP_OWNED' => 'Assigned IPs',
 <?php endif; ?>
 </tr><?php endforeach; ?>
 </tbody></table>
+<?php endif; ?>
+<?php if ($total > $pageSize): ?>
+<nav aria-label="Customer information pages"><p><?= $escape($total) ?> records · page <?= $escape($page + 1) ?> of <?= $escape($lastPage + 1) ?></p>
+<?php if ($page > 0): ?><a href="<?= $pageLink . ($page - 1) ?>">Newer</a><?php endif; ?>
+<?php if ($page < $lastPage): ?><a href="<?= $pageLink . ($page + 1) ?>">Older</a><?php endif; ?>
+</nav>
 <?php endif; ?>
 </section>

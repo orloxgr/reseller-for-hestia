@@ -1849,6 +1849,37 @@ class AuthorizationTests(unittest.TestCase):
             'resellerone', 'resource-list', customer='clientone',
             kind='logins')['rows'].values())))
 
+    def test_customer_feed_pages_keep_old_notifications_actionable(self):
+        notices = {str(number): {'TOPIC': 'Notice ' + str(number), 'ACK': 'no'}
+                   for number in range(1, 402)}
+        def runner(*args):
+            self.commands.append(args)
+            if args[0] == 'v-list-user-notifications':
+                return json.dumps(notices)
+            if args[0] == 'v-acknowledge-user-notification':
+                notices[args[2]]['ACK'] = 'yes'
+            return ''
+        self.service.runner = runner
+        current = self.request('resellerone', 'resource-list',
+                               customer='clientone', kind='notifications', page=0)
+        self.assertEqual((current['total'], current['page_size'], current['page']), (401, 100, 0))
+        self.assertEqual(list(current['rows']), [str(number) for number in range(302, 402)])
+        oldest = self.request('resellerone', 'resource-list',
+                              customer='clientone', kind='notifications', page=4)
+        self.assertEqual(list(oldest['rows']), ['1'])
+        beyond = self.request('resellerone', 'resource-list',
+                              customer='clientone', kind='notifications', page=99)
+        self.assertEqual((beyond['page'], list(beyond['rows'])), (4, ['1']))
+        with self.assertRaises(reseller.Refused):
+            self.request('resellertwo', 'resource-list',
+                         customer='clientone', kind='notifications', page=0)
+        with self.assertRaises(reseller.Refused):
+            self.request('resellerone', 'resource-list',
+                         customer='clientone', kind='notifications', page='1')
+        self.request('resellerone', 'resource-change', customer='clientone',
+                     kind='notification', operation='ack', notification_id='1')
+        self.assertEqual(notices['1']['ACK'], 'yes')
+
     def test_notification_changes_require_current_customer_membership(self):
         notices = {'1': {'TOPIC': 'First', 'ACK': 'no'},
                    '2': {'TOPIC': 'Second', 'ACK': 'no'}}

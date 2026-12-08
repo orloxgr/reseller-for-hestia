@@ -968,7 +968,7 @@ class Service:
     def _customer_feed(self, username, kind):
         command, fields = CUSTOMER_FEEDS[kind]
         data = self._json_cli(command, username)
-        if len(data) > 400:
+        if len(data) > 10000:
             raise Refused('Customer activity response is too large.')
         rows = {}
         for key, item in data.items():
@@ -2183,8 +2183,18 @@ class Service:
         kind = request.get('kind')
         if action == 'resource-list':
             if kind in CUSTOMER_FEEDS:
+                page = request.get('page', 0)
+                if type(page) is not int or not 0 <= page <= 1000000:
+                    raise Refused('Invalid customer activity page.')
+                rows = self._customer_feed(username, kind)
+                total = len(rows)
+                page_size = 100
+                page = min(page, (total - 1) // page_size) if total else 0
+                end = total - page * page_size
+                start = max(0, end - page_size)
                 return dict(customer=username, kind=kind,
-                            rows=self._customer_feed(username, kind))
+                            rows=dict(list(rows.items())[start:end]),
+                            page=page, page_size=page_size, total=total)
             if kind == 'backup-exclusions':
                 return dict(customer=username, kind=kind,
                             exclusions=self._backup_exclusions(username))
