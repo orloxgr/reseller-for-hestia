@@ -493,11 +493,17 @@ $services = $state['services'] ?? [];
 $allowed = $state['allowed_packages'] ?? [];
 $selectedCustomer = is_string($_GET['customer'] ?? null) ? $_GET['customer'] : '';
 $selectedCustomerSuspended = false;
+$selectedCustomerVisible = false;
 foreach (($state['customers'] ?? []) as $customer) {
     if (($customer['username'] ?? '') === $selectedCustomer) {
+        $selectedCustomerVisible = true;
         $selectedCustomerSuspended = !empty($customer['suspended']);
         break;
     }
+}
+if ($role === 'reseller' && $selectedCustomer !== '' && !$selectedCustomerVisible) {
+    http_response_code(404);
+    exit('Customer unavailable.');
 }
 $view = is_string($_GET['view'] ?? null) ? $_GET['view'] : 'web';
 $activeTab = $view;
