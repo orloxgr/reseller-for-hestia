@@ -153,6 +153,7 @@ class Service:
         self.db = None
         self.runtime_lock_fd = None
         self.customer_change_lock_fd = None
+        self.log_root = Path('/var/log')
 
     def _run(self, *args):
         multi_step_command = args[0] in (
@@ -3175,6 +3176,66 @@ class Service:
             os.close(folder_fd)
         return 0
 
+    def web_log_download(self, request):
+        if not isinstance(request, dict) or request.get('action') != 'web-log-download':
+            raise Refused('Invalid web log download request.')
+        actor = identifier(request.get('actor'), USER, 'actor')
+        role, _ = self.actor(actor)
+        if role != 'reseller':
+            raise Refused('Reseller access required.')
+        username = identifier(request.get('customer'), USER, 'customer')
+        self.customer(username, actor)
+        domain = self._domain(request.get('domain'))
+        self._web_domain(username, domain)
+        log_type = self._field(request, 'log_type', re.compile(r'^(access|error)$'))
+        config_path = self.hestia / 'conf/hestia.conf'
+        if config_path.is_symlink() or not config_path.is_file():
+            raise Refused('Hestia web configuration is unavailable.')
+        config = dict(CONF_LINE.findall(config_path.read_text(encoding='utf-8')))
+        web_system = config.get('WEB_SYSTEM')
+        if web_system not in ('nginx', 'apache2'):
+            raise Refused('Hestia web log location is unavailable.')
+        filename = domain + ('.error.log' if log_type == 'error' else '.log')
+        opened = []
+        try:
+            root_fd = os.open(self.log_root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+            opened.append(root_fd)
+            for directory in (web_system, 'domains'):
+                parent = opened[-1]
+                child = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC,
+                                dir_fd=parent)
+                opened.append(child)
+                info = os.fstat(child)
+                if info.st_uid != 0 or info.st_mode & 0o022:
+                    raise Refused('Web log directory needs administrator review.')
+            file_fd = os.open(filename, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC,
+                              dir_fd=opened[-1])
+            opened.append(file_fd)
+            info = os.fstat(file_fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_nlink != 1:
+                raise Refused('Web log file needs administrator review.')
+            self.customer(username, actor)
+            self._web_domain(username, domain)
+            offset, length = download_range(request.get('range'), info.st_size)
+            output_name = domain + '.' + log_type + '.log'
+            sys.stdout.buffer.write(json.dumps(dict(ok=True, size=length, offset=offset,
+                                                    total_size=info.st_size,
+                                                    filename=output_name)).encode('utf-8') + b'\n')
+            sys.stdout.buffer.flush()
+            os.lseek(file_fd, offset, os.SEEK_SET)
+            remaining = length
+            while remaining:
+                block = os.read(file_fd, min(1024 * 1024, remaining))
+                if not block:
+                    raise Refused('Web log changed during download.')
+                sys.stdout.buffer.write(block)
+                remaining -= len(block)
+            sys.stdout.buffer.flush()
+        finally:
+            for fd in reversed(opened):
+                os.close(fd)
+        return 0
+
     def _database_export_dir(self):
         path = self.state / 'database-exports'
         if path.is_symlink():
@@ -4048,6 +4109,8 @@ def main():
                 return service.download(request)
             if sys.argv[1:] == ['--backup-download']:
                 return service.backup_download(request)
+            if sys.argv[1:] == ['--web-log-download']:
+                return service.web_log_download(request)
             if sys.argv[1:] == ['--database-download']:
                 return service.database_download(request)
             if sys.argv[1:]:

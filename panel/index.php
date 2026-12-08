@@ -143,9 +143,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['format'] ?? '') === 'termi
 }
 
 if ($_SERVER['REQUEST_METHOD'] === 'GET' &&
-    (isset($_GET['download']) || isset($_GET['preview']) || isset($_GET['backup_download']) || isset($_GET['database_download']))) {
+    (isset($_GET['download']) || isset($_GET['preview']) || isset($_GET['backup_download']) || isset($_GET['database_download']) || isset($_GET['web_log_download']))) {
     $customer = $_GET['customer'] ?? null;
-    $selected = array_intersect_key($_GET, array_flip(['download', 'preview', 'backup_download', 'database_download']));
+    $selected = array_intersect_key($_GET, array_flip(['download', 'preview', 'backup_download', 'database_download', 'web_log_download']));
     $mode = array_key_first($selected);
     $path = $mode !== null ? $selected[$mode] : null;
     if (!is_string($customer) || !is_string($path) || count($selected) !== 1) {
@@ -162,10 +162,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' &&
         http_response_code(403);
         exit('Request token invalid or account is read only.');
     }
+    $logType = $_GET['log_type'] ?? null;
+    if ($mode === 'web_log_download' && (!is_string($logType) ||
+        !in_array($logType, ['access', 'error'], true))) {
+        http_response_code(400);
+        exit('Invalid web log type.');
+    }
     $actions = ['download' => ['--download', 'fs-download', 'path'],
                 'preview' => ['--download', 'fs-download', 'path'],
                 'backup_download' => ['--backup-download', 'backup-download', 'backup'],
-                'database_download' => ['--database-download', 'database-download', 'database']];
+                'database_download' => ['--database-download', 'database-download', 'database'],
+                'web_log_download' => ['--web-log-download', 'web-log-download', 'domain']];
     [$commandMode, $action, $field] = $actions[$mode];
     $pipes = [];
     $process = proc_open(
@@ -181,6 +188,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' &&
                         'customer' => $customer,
                         $mode === 'database_download' ? 'job_id' : $field => $path];
     if ($mode === 'preview') $downloadRequest['preview'] = true;
+    if ($mode === 'web_log_download') $downloadRequest['log_type'] = $logType;
     if ($range !== null) $downloadRequest['range'] = $range;
     fwrite($pipes[0], json_encode($downloadRequest, JSON_THROW_ON_ERROR));
     fclose($pipes[0]);
@@ -196,13 +204,22 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' &&
         http_response_code(($range !== null && ($meta['error'] ?? '') === 'Invalid download range.') ? 416 : 403);
         exit($escape($meta['error'] ?? 'Download refused.'));
     }
-    $filename = $mode === 'database_download' ? ($meta['filename'] ?? '') : basename($path);
+    $filename = in_array($mode, ['database_download', 'web_log_download'], true)
+        ? ($meta['filename'] ?? '') : basename($path);
     if ($mode === 'database_download' && (!is_string($filename) ||
         !preg_match('/^[A-Za-z0-9_]{1,63}\.sql\.gz$/D', $filename))) {
         fclose($pipes[1]);
         fclose($pipes[2]);
         proc_close($process);
         exit;
+    }
+    if ($mode === 'web_log_download' && (!is_string($filename) ||
+        $filename !== $path . '.' . $logType . '.log')) {
+        fclose($pipes[1]);
+        fclose($pipes[2]);
+        proc_close($process);
+        http_response_code(403);
+        exit('Invalid web log download metadata.');
     }
     $previewTypes = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
     if ($mode === 'preview' && !in_array($meta['mime'] ?? null, $previewTypes, true)) {
