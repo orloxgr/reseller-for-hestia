@@ -924,6 +924,39 @@ class AuthorizationTests(unittest.TestCase):
         public = self.request('resellerone', 'resource-list', customer='clientone', kind='web')['items']
         self.assertNotIn('PRIVATE', public['site.example'])
 
+    def test_dns_record_ttl_uses_owned_native_record(self):
+        def runner(*args):
+            self.commands.append(args)
+            if args[0] == 'v-list-dns-domains':
+                return json.dumps({'site.example': {}})
+            if args[0] == 'v-list-dns-records':
+                return json.dumps({'7': {'RECORD': 'www', 'TYPE': 'A',
+                                          'VALUE': '192.0.2.1', 'TTL': '14400'}})
+            return ''
+
+        self.service.runner = runner
+        base = dict(customer='clientone', kind='dns-records', domain='site.example',
+                    record='www', record_type='A', value='192.0.2.2', priority='0')
+        rows = self.request('resellerone', 'resource-list', customer='clientone',
+                            kind='dns-records', domain='site.example')['records']
+        self.assertEqual(rows['7']['TTL'], '14400')
+        for invalid in ('0', '0001', '100000000', '1;touch /tmp/bad', 5):
+            with self.subTest(ttl=invalid), self.assertRaises(reseller.Refused):
+                self.request('resellerone', 'resource-change', operation='change',
+                             record_id='7', ttl=invalid, **base)
+        before = len(self.commands)
+        with self.assertRaises(reseller.Refused):
+            self.request('resellerone', 'resource-change', operation='change',
+                         record_id='7', ttl='300', **(base | {'customer': 'clienttwo'}))
+        self.assertEqual(len(self.commands), before)
+        self.request('resellerone', 'resource-change', operation='add', ttl='300', **base)
+        self.request('resellerone', 'resource-change', operation='change',
+                     record_id='7', ttl='600', **base)
+        self.assertIn(('v-add-dns-record', 'clientone', 'site.example', 'www', 'A',
+                       '192.0.2.2', '0', '', '', '300'), self.commands)
+        self.assertIn(('v-change-dns-record', 'clientone', 'site.example', '7', 'www',
+                       'A', '192.0.2.2', '0', '', '600'), self.commands)
+
     def test_dns_record_edit_and_mail_account_changes_require_membership(self):
         cluster = {'value': ''}
         dns_templates_allowed = {'value': 'yes'}

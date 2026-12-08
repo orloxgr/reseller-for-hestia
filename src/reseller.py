@@ -59,7 +59,7 @@ RESOURCE_FIELDS = {
                    'SUSPENDED'),
     'dns': ('IP', 'RECORDS', 'SUSPENDED'),
     'dns-domain': ('IP', 'TPL', 'TTL', 'EXP', 'SOA', 'SERIAL', 'DNSSEC', 'RECORDS', 'SUSPENDED'),
-    'dns-records': ('RECORD', 'TYPE', 'VALUE', 'PRIORITY', 'SUSPENDED'),
+    'dns-records': ('RECORD', 'TYPE', 'VALUE', 'PRIORITY', 'TTL', 'SUSPENDED'),
     'mail': ('ACCOUNTS', 'SUSPENDED'),
     'mail-domain': ('ANTIVIRUS', 'ANTISPAM', 'DKIM', 'DKIM_SELECTOR', 'CATCHALL',
                     'ACCOUNTS', 'RATE_LIMIT', 'REJECT', 'U_DISK', 'SSL', 'LETSENCRYPT',
@@ -2660,19 +2660,25 @@ class Service:
                 priority = self._field(request, 'priority', re.compile(r'^[0-9]{1,5}$'))
                 if int(priority) > 65535:
                     raise Refused('Invalid DNS record priority.')
+                ttl = request.get('ttl', '')
+                if not isinstance(ttl, str) or (ttl and not re.fullmatch(r'[1-9][0-9]{0,7}', ttl)):
+                    raise Refused('Invalid DNS record TTL.')
                 if record_type == 'SRV':
                     parts = value.split()
                     if (len(parts) in (3, 4) and all(part.isascii() and part.isdigit()
                                                      for part in parts[:-1])):
                         value = priority + ' ' + ' '.join(parts[-3:])
                 if operation == 'add':
-                    self.runner('v-add-dns-record', username, domain, name, record_type, value, priority)
+                    args = (username, domain, name, record_type, value, priority)
+                    self.runner('v-add-dns-record', *args,
+                                *(('', '', ttl) if ttl else ()))
                 else:
                     record_id = self._field(request, 'record_id', re.compile(r'^[1-9][0-9]{0,8}$'))
                     if record_id not in self._json_cli('v-list-dns-records', username, domain):
                         raise Refused('DNS record does not belong to this domain.')
-                    self.runner('v-change-dns-record', username, domain, record_id,
-                                name, record_type, value, priority)
+                    args = (username, domain, record_id, name, record_type, value, priority)
+                    self.runner('v-change-dns-record', *args,
+                                *(('', ttl) if ttl else ()))
             elif operation in ('delete', 'suspend', 'unsuspend'):
                 record_id = self._field(request, 'record_id', re.compile(r'^[1-9][0-9]{0,8}$'))
                 records = self._json_cli('v-list-dns-records', username, domain)
