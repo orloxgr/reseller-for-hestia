@@ -2866,9 +2866,31 @@ class Service:
                 return dict(customer=username, kind=kind, records=self._public_resource(kind, records))
             if kind == 'mail-accounts':
                 domain = self._domain(request.get('domain'))
-                self._resource(username, 'mail', domain)
+                mail_domain = self._resource(username, 'mail', domain)[domain]
                 accounts = self._json_cli('v-list-mail-accounts', username, domain)
-                return dict(customer=username, kind=kind, accounts=self._public_resource(kind, accounts))
+                selected = request.get('account', '')
+                if selected != '':
+                    selected = identifier(selected, LOCAL, 'mail account')
+                    if selected not in accounts or not isinstance(accounts[selected], dict):
+                        raise Refused('Mail account does not belong to this domain.')
+                    account_item = accounts[selected]
+                    message = ''
+                    if (mail_domain.get('SUSPENDED') != 'yes' and
+                            account_item.get('AUTOREPLY') == 'yes' and
+                            account_item.get('SUSPENDED') != 'yes'):
+                        reply = self._json_cli('v-list-mail-account-autoreply',
+                                               username, domain, selected)
+                        row = reply.get(selected)
+                        if not isinstance(row, dict) or not isinstance(row.get('MSG'), str):
+                            raise Refused('Mail auto-reply message is unavailable.')
+                        message = row['MSG'].replace(r'\n', '\n')
+                        if len(message) > 4096:
+                            raise Refused('Mail auto-reply message is too long to edit here.')
+                    return dict(customer=username, kind=kind, selected_account=selected,
+                                accounts=self._public_resource(kind, {selected: account_item}),
+                                autoreply_message=message)
+                return dict(customer=username, kind=kind,
+                            accounts=self._public_resource(kind, accounts))
             if kind == 'mail-domain':
                 domain = self._domain(request.get('domain'))
                 item = self._mail_domain(username, domain)
@@ -3799,8 +3821,12 @@ class Service:
                     dbuser = self._field(request, 'dbuser', DBNAME)
                     if len(username + '_' + dbuser) > 32:
                         raise Refused('Database username exceeds 32 characters.')
-                    self._run_with_password('v-change-database-user', username, database, dbuser,
-                                            password=self._password(request))
+                    password = request.get('password', '')
+                    if password == '':
+                        self.runner('v-change-database-user', username, database, dbuser)
+                    else:
+                        self._run_with_password('v-change-database-user', username, database, dbuser,
+                                                password=self._password(request))
             else:
                 raise Refused('Unsupported database operation.')
         elif kind == 'backup-incremental':

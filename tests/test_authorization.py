@@ -2019,6 +2019,48 @@ class AuthorizationTests(unittest.TestCase):
             with self.assertRaisesRegex(reseller.Refused, 'MAIL domain was created'):
                 self.request('resellerone', 'resource-change', **(base | fields))
 
+    def test_mail_autoreply_message_is_read_only_for_selected_owned_mailbox(self):
+        suspended = {'value': 'no'}
+        def runner(*args):
+            self.commands.append(args)
+            if args[0] == 'v-list-mail-domains':
+                return json.dumps({'site.example': {}})
+            if args[0] == 'v-list-mail-accounts':
+                return json.dumps({'alice': {'AUTOREPLY': 'yes',
+                                             'SUSPENDED': suspended['value']},
+                                   'bob': {'AUTOREPLY': 'no', 'SUSPENDED': 'no'}})
+            if args[0] == 'v-list-mail-account-autoreply':
+                return json.dumps({'alice': {'MSG': 'First\\nSecond'}})
+            return ''
+        self.service.runner = runner
+        fields = dict(customer='clientone', kind='mail-accounts',
+                      domain='site.example', account='alice')
+        with self.assertRaises(reseller.Refused):
+            self.request('resellertwo', 'resource-list', **fields)
+        self.assertEqual(self.commands, [])
+        with self.assertRaises(reseller.Refused):
+            self.request('resellerone', 'resource-list', **(fields | {'account': 'missing'}))
+        self.assertFalse(any(command[0] == 'v-list-mail-account-autoreply'
+                             for command in self.commands))
+        self.commands.clear()
+        listing = self.request('resellerone', 'resource-list',
+                               **(fields | {'account': ''}))
+        self.assertEqual(set(listing['accounts']), {'alice', 'bob'})
+        self.assertFalse(any(command[0] == 'v-list-mail-account-autoreply'
+                             for command in self.commands))
+        selected = self.request('resellerone', 'resource-list', **fields)
+        self.assertEqual(selected['selected_account'], 'alice')
+        self.assertEqual(set(selected['accounts']), {'alice'})
+        self.assertEqual(selected['autoreply_message'], 'First\nSecond')
+        self.assertIn(('v-list-mail-account-autoreply', 'clientone',
+                       'site.example', 'alice', 'json'), self.commands)
+        self.commands.clear()
+        suspended['value'] = 'yes'
+        selected = self.request('resellerone', 'resource-list', **fields)
+        self.assertEqual(selected['autoreply_message'], '')
+        self.assertFalse(any(command[0] == 'v-list-mail-account-autoreply'
+                             for command in self.commands))
+
     def test_mail_autoreply_requires_owned_account_and_safe_message(self):
         account_state = {'AUTOREPLY': 'no'}
 
@@ -3233,12 +3275,21 @@ class AuthorizationTests(unittest.TestCase):
                      operation='change-user', database='clientone_site', dbuser='newdb',
                      password='long-password-123')
         self.request('resellerone', 'resource-change', customer='clientone', kind='db',
+                     operation='change-user', database='clientone_site', dbuser='otherdb')
+        before = len(self.commands)
+        with self.assertRaises(reseller.Refused):
+            self.request('resellerone', 'resource-change', customer='clientone', kind='db',
+                         operation='change-user', database='clientone_site', dbuser='invaliddb',
+                         password='short')
+        self.assertEqual(self.commands[before:], [('v-list-databases', 'clientone', 'json')])
+        self.request('resellerone', 'resource-change', customer='clientone', kind='db',
                      operation='suspend', database='clientone_site')
         state['suspended'] = 'yes'
         self.request('resellerone', 'resource-change', customer='clientone', kind='db',
                      operation='unsuspend', database='clientone_site')
         self.assertIn(('v-change-database-password', 'clientone', 'clientone_site', 'secret-file'), self.commands)
         self.assertIn(('v-change-database-user', 'clientone', 'clientone_site', 'newdb', 'secret-file'), self.commands)
+        self.assertIn(('v-change-database-user', 'clientone', 'clientone_site', 'otherdb'), self.commands)
         self.assertIn(('v-suspend-database', 'clientone', 'clientone_site'), self.commands)
         self.assertIn(('v-unsuspend-database', 'clientone', 'clientone_site'), self.commands)
 
