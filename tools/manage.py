@@ -190,7 +190,9 @@ def check_file_manager_tmp():
 def check_file_manager_request_lock(path):
     info = path.lstat()
     if (not stat.S_ISREG(info.st_mode) or (os.name == 'posix' and info.st_uid != 0) or
-            info.st_nlink != 1 or stat.S_IMODE(info.st_mode) != 0o644 or
+            (os.name == 'posix' and
+             info.st_gid != pwd.getpwnam('hestiaweb').pw_gid) or
+            info.st_nlink != 1 or stat.S_IMODE(info.st_mode) != 0o640 or
             path.read_text(encoding='ascii') != FILEGATOR_REQUEST_LOCK_TEXT):
         raise RuntimeError(f'Refusing changed File Manager request lock: {path}')
 
@@ -199,13 +201,15 @@ def ensure_file_manager_request_lock():
     path = FILEGATOR_TMP / FILEGATOR_REQUEST_LOCK
     try:
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL |
-                     getattr(os, 'O_NOFOLLOW', 0), 0o644)
+                     getattr(os, 'O_NOFOLLOW', 0), 0o600)
     except FileExistsError:
         check_file_manager_request_lock(path)
         return
     try:
         os.write(fd, FILEGATOR_REQUEST_LOCK_TEXT.encode('ascii'))
-        os.fchmod(fd, 0o644)
+        if os.name == 'posix':
+            os.fchown(fd, 0, pwd.getpwnam('hestiaweb').pw_gid)
+        os.fchmod(fd, 0o640)
         os.fsync(fd)
     finally:
         os.close(fd)

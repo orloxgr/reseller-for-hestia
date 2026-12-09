@@ -1735,7 +1735,8 @@ class Service:
         try:
             info = os.fstat(fd)
             if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or
-                    info.st_nlink != 1 or stat.S_IMODE(info.st_mode) != 0o644 or
+                    info.st_gid != pwd.getpwnam('hestiaweb').pw_gid or
+                    info.st_nlink != 1 or stat.S_IMODE(info.st_mode) != 0o640 or
                     os.read(fd, 128) != b'# Managed by reseller-for-hestia\n'):
                 raise Refused('File Manager request lock changed.')
             try:

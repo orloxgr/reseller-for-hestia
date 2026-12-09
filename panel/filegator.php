@@ -21,7 +21,7 @@ $filegatorGate = is_link($filegatorGatePath) ? false : @fopen($filegatorGatePath
 $filegatorGateInfo = is_resource($filegatorGate) ? fstat($filegatorGate) : false;
 if (!is_array($filegatorGateInfo) ||
     ($filegatorGateInfo['mode'] & 0170000) !== 0100000 ||
-    ($filegatorGateInfo['mode'] & 0777) !== 0644 ||
+    ($filegatorGateInfo['mode'] & 0777) !== 0640 ||
     $filegatorGateInfo['uid'] !== 0 || $filegatorGateInfo['nlink'] !== 1 ||
     stream_get_contents($filegatorGate) !== "# Managed by reseller-for-hestia\n" ||
     !flock($filegatorGate, LOCK_SH | LOCK_NB)) {

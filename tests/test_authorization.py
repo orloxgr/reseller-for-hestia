@@ -66,7 +66,9 @@ class AuthorizationTests(unittest.TestCase):
         fm_root.mkdir(mode=0o711)
         (fm_root / '.addon-owner').write_text('reseller-for-hestia\nmanifest-v1\n')
         (fm_root / '.requests.lock').write_text('# Managed by reseller-for-hestia\n')
-        (fm_root / '.requests.lock').chmod(0o644)
+        if os.name == 'posix' and os.geteuid() == 0:
+            os.chown(fm_root / '.requests.lock', 0, reseller.pwd.getpwnam('hestiaweb').pw_gid)
+        (fm_root / '.requests.lock').chmod(0o640)
         fm_patch = mock.patch.object(reseller, 'FILEGATOR_TMP', fm_root)
         fm_patch.start()
         self.addCleanup(fm_patch.stop)
