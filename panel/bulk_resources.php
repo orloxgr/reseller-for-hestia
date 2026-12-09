@@ -7,8 +7,9 @@ function reseller_bulk_resources(array $query, array $form, string $actor, calla
     $kind = $query['view'] ?? null;
     $operation = $form['bulk_operation'] ?? null;
     $selected = $form['selected_resources'] ?? null;
-    if (isset($query['customer']) || !in_array($kind, ['web', 'dns', 'mail', 'db', 'cron'], true) ||
+    if (isset($query['customer']) || !in_array($kind, ['web', 'dns', 'mail', 'db', 'cron', 'backup'], true) ||
         !in_array($operation, ['suspend', 'unsuspend', 'delete'], true) ||
+        ($kind === 'backup' && $operation !== 'delete') ||
         !is_array($selected) || count($selected) < 1 || count($selected) > 20 ||
         array_keys($selected) !== range(0, count($selected) - 1)) {
         return ['message' => '', 'failure' => 'Select 1–20 resources and an action.'];
@@ -35,9 +36,14 @@ function reseller_bulk_resources(array $query, array $form, string $actor, calla
         if (!is_array($pair) || count($pair) !== 2 ||
             !is_string($pair['customer'] ?? null) || !is_string($pair['name'] ?? null) ||
             !preg_match('/^[A-Za-z](?:[A-Za-z0-9_-]{0,28}[A-Za-z0-9])?$/D', $pair['customer']) ||
-            strlen($pair['name']) < 1 || strlen($pair['name']) > 253 ||
+            strlen($pair['name']) < 1 || strlen($pair['name']) > ($kind === 'backup' ? 259 : 253) ||
             preg_match('/[\x00-\x1f]/', $pair['name'])) {
             return ['message' => '', 'failure' => 'Invalid resource selection.'];
+        }
+        if ($kind === 'backup' &&
+            (!str_starts_with($pair['name'], $pair['customer'] . '.') ||
+             !preg_match('/^[A-Za-z0-9._-]{1,255}\.tar$/D', $pair['name']))) {
+            return ['message' => '', 'failure' => 'Invalid backup selection.'];
         }
         $key = $pair['customer'] . "\0" . $pair['name'];
         if (isset($pairs[$key])) {
@@ -83,7 +89,7 @@ function reseller_bulk_resources(array $query, array $form, string $actor, calla
             $request['action'] = 'resource-change';
             $request['kind'] = $kind;
             $request['operation'] = $operation;
-            $request[$kind === 'db' ? 'database' : 'domain'] = $pair['name'];
+            $request[$kind === 'db' ? 'database' : ($kind === 'backup' ? 'backup' : 'domain')] = $pair['name'];
         }
         if ($operation === 'delete') $request['confirm'] = $pair['name'];
         $changed = $bridge($request);

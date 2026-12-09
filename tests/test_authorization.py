@@ -248,6 +248,20 @@ class AuthorizationTests(unittest.TestCase):
                 self.request('resellerone', 'resource-list-all', kind='web', query='bad\nsearch')
             self.assertEqual(calls, [('clientone', 'web'), ('clientthree', 'web')] * 4)
 
+    def test_aggregate_resources_rejects_replaced_account_during_native_read(self):
+        def replaced_account(username, kind):
+            self.assertEqual((username, kind), ('clientone', 'web'))
+            self.accounts['clientone'] = ('replacement-identity',
+                                          {'ROLE': 'user', 'SUSPENDED': 'no'})
+            return {'replacement.example': {'IP': '192.0.2.1'}}
+
+        with mock.patch.object(self.service, 'services', return_value={'web': True}), \
+             mock.patch.object(self.service, '_resource', side_effect=replaced_account):
+            result = self.request('resellerone', 'resource-list-all', kind='web')
+        self.assertEqual(result['rows'], [])
+        self.assertEqual(result['total'], 0)
+        self.assertEqual(result['unavailable_customers'], ['clientone'])
+
     def test_aggregate_resources_can_reach_items_after_page_1000(self):
         items = {f'site-{index:05d}.test': {'IP': '192.0.2.1'}
                  for index in range(50_052)}
@@ -1694,6 +1708,7 @@ class AuthorizationTests(unittest.TestCase):
     def test_dnssec_public_key_is_limited_to_owned_signed_zone(self):
         key = {'RECORD': 'site.example. IN DNSKEY 257 3 13 PUBLICKEY',
                'DS': 'site.example. IN DS 12345 13 2 ABCDEF',
+               'KEY': 'PUBLICKEY',
                'KEYTAG': '12345', 'FLAG': '257', 'ALGORITHM': '13',
                'PRIVATE': 'must not be exposed'}
         signed = {'value': 'yes'}
@@ -1713,6 +1728,7 @@ class AuthorizationTests(unittest.TestCase):
         request = dict(customer='clientone', kind='dns-domain', domain='site.example')
         response = self.request('resellerone', 'resource-list', **request)
         self.assertEqual(response['dnssec_key']['DS'], key['DS'])
+        self.assertEqual(response['dnssec_key']['KEY'], key['KEY'])
         self.assertNotIn('PRIVATE', response['dnssec_key'])
         self.assertIn(('v-list-dnssec-public-key', 'clientone', 'site.example', 'json'), self.commands)
         before = len(self.commands)
@@ -1723,6 +1739,11 @@ class AuthorizationTests(unittest.TestCase):
         response = self.request('resellerone', 'resource-list', **request)
         self.assertIsNone(response['dnssec_key'])
         self.assertIn('public key', response['dnssec_key_error'])
+        key['DS'] = 'site.example. IN DS 12345 13 2 ABCDEF'
+        key['KEY'] = 'bad\nPRIVATE KEY'
+        response = self.request('resellerone', 'resource-list', **request)
+        self.assertIsNone(response['dnssec_key'])
+        key['KEY'] = 'PUBLICKEY'
         signed['value'] = 'no'
         before = len(self.commands)
         response = self.request('resellerone', 'resource-list', **request)
