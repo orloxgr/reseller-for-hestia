@@ -62,6 +62,13 @@ class AuthorizationTests(unittest.TestCase):
                                 ('clientone', 'resellerone', 'client-1'))
         self.service.db.execute('INSERT INTO customers VALUES (?,?,?)',
                                 ('clienttwo', 'resellertwo', 'client-2'))
+        fm_root = root / 'filegator-tmp'
+        fm_root.mkdir(mode=0o711)
+        (fm_root / '.requests.lock').write_text('# Managed by reseller-for-hestia\n')
+        (fm_root / '.requests.lock').chmod(0o644)
+        fm_patch = mock.patch.object(reseller, 'FILEGATOR_TMP', fm_root)
+        fm_patch.start()
+        self.addCleanup(fm_patch.stop)
 
     def request(self, actor, action, **fields):
         return self.service.dispatch(dict(actor=actor, action=action, **fields))
@@ -763,6 +770,27 @@ class AuthorizationTests(unittest.TestCase):
                     other.dispatch(dict(actor='resellerone', action=action,
                                         customer='clientone', **fields))
         self.assertEqual(self.commands, [])
+
+    @unittest.skipUnless(os.name == 'posix' and os.geteuid() == 0,
+                         'File Manager request locks require root on Linux')
+    def test_file_manager_request_blocks_customer_reassignment_and_deletion(self):
+        gate = reseller.FILEGATOR_TMP / '.requests.lock'
+        with gate.open('rb') as handle:
+            reseller.fcntl.flock(handle, reseller.fcntl.LOCK_SH)
+            for actor, action, fields in (
+                ('admin', 'transfer-customer',
+                 {'reseller': 'resellerone', 'destination': 'resellertwo'}),
+                ('resellerone', 'delete-customer', {'confirm': 'clientone'}),
+                ('resellerone', 'suspend', {}),
+                ('resellerone', 'change-package', {'package': 'basic'}),
+            ):
+                with self.subTest(action=action), self.assertRaisesRegex(
+                        reseller.Refused, 'File Manager request is still running'):
+                    self.request(actor, action, customer='clientone', **fields)
+        self.assertEqual(self.commands, [])
+        self.assertEqual(self.service.db.execute(
+            'SELECT reseller FROM customers WHERE username=?',
+            ('clientone',)).fetchone()[0], 'resellerone')
 
     @unittest.skipUnless(os.name == 'posix' and os.geteuid() == 0,
                          'Customer change locks require root on Linux')

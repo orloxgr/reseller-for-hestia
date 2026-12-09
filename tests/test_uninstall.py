@@ -49,6 +49,7 @@ class UninstallTests(unittest.TestCase):
             directory.mkdir(parents=True)
             (directory / '.addon-owner').write_text(manage.ID + '\n')
         paths['FILEGATOR_TMP'].chmod(0o711)
+        manage.ensure_file_manager_request_lock()
         (paths['ROUTE'] / 'index.php').write_text('<?php\n// Managed by ' + manage.ID + '\n')
         for name, first in (('MENU', '// Managed by '), ('COMMAND', '#!/bin/sh\n# Managed by '),
                             ('SUDOERS', '# Managed by ')):
@@ -103,6 +104,18 @@ class UninstallTests(unittest.TestCase):
         os.chown(item, account.pw_uid, account.pw_gid)
         manage.uninstall()
         self.assertFalse(self.paths['FILEGATOR_TMP'].exists())
+        self.assertTrue((self.native / 'user.conf').exists())
+
+    @unittest.skipUnless(os.name == 'posix' and os.geteuid() == 0,
+                         'FileGator request locks require root on Linux')
+    def test_uninstall_refuses_active_file_manager_request(self):
+        gate = self.paths['FILEGATOR_TMP'] / manage.FILEGATOR_REQUEST_LOCK
+        with gate.open('rb') as handle:
+            manage.fcntl.flock(handle, manage.fcntl.LOCK_SH)
+            with self.assertRaisesRegex(RuntimeError, 'File Manager request is still running'):
+                manage.uninstall()
+        self.assertTrue(self.paths['ROUTE'].exists())
+        self.assertTrue(gate.exists())
         self.assertTrue((self.native / 'user.conf').exists())
 
     @unittest.skipUnless(os.name == 'posix' and os.geteuid() == 0,

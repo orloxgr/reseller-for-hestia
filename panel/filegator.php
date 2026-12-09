@@ -14,6 +14,21 @@ if (($_SESSION['FILE_MANAGER'] ?? null) !== 'true') {
     exit('File Manager unavailable.');
 }
 
+// Hold this shared lock through FileGator's whole HTTP request. Account
+// transfer, deletion, suspension and addon removal take the exclusive lock.
+$filegatorGatePath = '/var/cache/reseller-for-hestia-fm/.requests.lock';
+$filegatorGate = is_link($filegatorGatePath) ? false : @fopen($filegatorGatePath, 'rb');
+$filegatorGateInfo = is_resource($filegatorGate) ? fstat($filegatorGate) : false;
+if (!is_array($filegatorGateInfo) ||
+    ($filegatorGateInfo['mode'] & 0170000) !== 0100000 ||
+    ($filegatorGateInfo['mode'] & 0777) !== 0644 ||
+    $filegatorGateInfo['uid'] !== 0 || $filegatorGateInfo['nlink'] !== 1 ||
+    stream_get_contents($filegatorGate) !== "# Managed by reseller-for-hestia\n" ||
+    !flock($filegatorGate, LOCK_SH | LOCK_NB)) {
+    http_response_code(503);
+    exit('File Manager request lock is unavailable.');
+}
+
 // Every FileGator API request repeats the native-account ownership check.
 $access = $bridge(['actor' => $actor, 'action' => 'file-manager-access',
                    'customer' => $filegatorCustomer]);

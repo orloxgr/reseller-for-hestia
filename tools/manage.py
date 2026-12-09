@@ -37,6 +37,8 @@ COMMAND = HESTIA / 'bin/v-reseller-hestia'
 SUDOERS = Path('/etc/sudoers.d/reseller-for-hestia')
 STATE = Path('/var/lib/reseller-for-hestia')
 FILEGATOR_TMP = Path('/var/cache/reseller-for-hestia-fm')
+FILEGATOR_REQUEST_LOCK = '.requests.lock'
+FILEGATOR_REQUEST_LOCK_TEXT = '# Managed by reseller-for-hestia\n'
 MARKER = '.addon-owner'
 RELEASE_MANIFEST = '.addon-manifest.json'
 RELEASE_MARKER_TEXT = ID + '\nmanifest-v1\n'
@@ -168,6 +170,9 @@ def check_file_manager_tmp():
     for path in root.iterdir():
         if path.name == MARKER:
             continue
+        if path.name == FILEGATOR_REQUEST_LOCK:
+            check_file_manager_request_lock(path)
+            continue
         if web_uid is None:
             web_uid = pwd.getpwnam('hestiaweb').pw_uid
         info = path.lstat()
@@ -180,6 +185,52 @@ def check_file_manager_tmp():
             if (not stat.S_ISREG(info.st_mode) or info.st_uid != web_uid or
                     info.st_nlink != 1):
                 raise RuntimeError(f'Refusing unexpected file manager storage: {item}')
+
+
+def check_file_manager_request_lock(path):
+    info = path.lstat()
+    if (not stat.S_ISREG(info.st_mode) or (os.name == 'posix' and info.st_uid != 0) or
+            info.st_nlink != 1 or stat.S_IMODE(info.st_mode) != 0o644 or
+            path.read_text(encoding='ascii') != FILEGATOR_REQUEST_LOCK_TEXT):
+        raise RuntimeError(f'Refusing changed File Manager request lock: {path}')
+
+
+def ensure_file_manager_request_lock():
+    path = FILEGATOR_TMP / FILEGATOR_REQUEST_LOCK
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL |
+                     getattr(os, 'O_NOFOLLOW', 0), 0o644)
+    except FileExistsError:
+        check_file_manager_request_lock(path)
+        return
+    try:
+        os.write(fd, FILEGATOR_REQUEST_LOCK_TEXT.encode('ascii'))
+        os.fchmod(fd, 0o644)
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+@contextmanager
+def file_manager_request_gate():
+    if os.name != 'posix':
+        yield
+        return
+    path = FILEGATOR_TMP / FILEGATOR_REQUEST_LOCK
+    if not path.exists() and not path.is_symlink():
+        # Older addon releases did not have this gate.
+        yield
+        return
+    check_file_manager_request_lock(path)
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise RuntimeError('File Manager request is still running.') from exc
+        yield
+    finally:
+        os.close(fd)
 
 
 def check_targets():
@@ -239,6 +290,7 @@ def check_installation():
     for path in (RELEASES, ROUTE, STATE, FILEGATOR_TMP):
         if not owned_dir(path):
             raise RuntimeError(f'Missing addon directory: {path}')
+    check_file_manager_request_lock(FILEGATOR_TMP / FILEGATOR_REQUEST_LOCK)
     for path in (MENU, COMMAND, SUDOERS, ROUTE / 'index.php',
                  *(ROUTE / name for name in ASSETS)):
         if not path.is_file():
@@ -525,6 +577,7 @@ def _install_locked():
     mkdir_owned(RELEASES, 0o755)
     mkdir_owned(STATE, 0o700)
     mkdir_owned(FILEGATOR_TMP, 0o711)
+    ensure_file_manager_request_lock()
     old = ACTIVE.resolve() if ACTIVE.is_symlink() else None
     # Run the old release's cleanup while its worker is still installed.
     cleanup_archive_staging()
@@ -664,12 +717,17 @@ def cleanup_failed_fresh_install():
             check_file(STATE / LOCK_NAME, '# Managed by ' + ID + '\n',
                        '# Managed by ' + ID + '\n')
     if FILEGATOR_TMP.exists() and (not owned_dir(FILEGATOR_TMP) or
-                                   {entry.name for entry in FILEGATOR_TMP.iterdir()} != {MARKER}):
+                                   {entry.name for entry in FILEGATOR_TMP.iterdir()} not in
+                                   ({MARKER}, {MARKER, FILEGATOR_REQUEST_LOCK})):
         return False
+    if FILEGATOR_TMP.exists() and (FILEGATOR_TMP / FILEGATOR_REQUEST_LOCK).exists():
+        check_file_manager_request_lock(FILEGATOR_TMP / FILEGATOR_REQUEST_LOCK)
     for path in (RELEASES, STATE, FILEGATOR_TMP):
         if path.exists():
             if path == STATE:
                 (path / LOCK_NAME).unlink(missing_ok=True)
+            if path == FILEGATOR_TMP:
+                (path / FILEGATOR_REQUEST_LOCK).unlink(missing_ok=True)
             (path / MARKER).unlink()
             path.rmdir()
     return True
@@ -684,7 +742,8 @@ def install():
     try:
         mkdir_owned(STATE, 0o700)
         with operation_lock():
-            _install_locked()
+            with file_manager_request_gate():
+                _install_locked()
     except Exception:
         if fresh:
             try:
@@ -815,9 +874,11 @@ def uninstall():
     check_targets()
     if STATE.exists() and os.name == 'posix':
         with operation_lock():
-            _uninstall_locked()
+            with file_manager_request_gate():
+                _uninstall_locked()
     else:
-        _uninstall_locked()
+        with file_manager_request_gate():
+            _uninstall_locked()
 
 
 def main():
