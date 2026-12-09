@@ -62,6 +62,16 @@ class AuthorizationTests(unittest.TestCase):
                                 ('clientone', 'resellerone', 'client-1'))
         self.service.db.execute('INSERT INTO customers VALUES (?,?,?)',
                                 ('clienttwo', 'resellertwo', 'client-2'))
+        fm_root = root / 'filegator-tmp'
+        fm_root.mkdir(mode=0o711)
+        (fm_root / '.addon-owner').write_text('reseller-for-hestia\nmanifest-v1\n')
+        (fm_root / '.requests.lock').write_text('# Managed by reseller-for-hestia\n')
+        if os.name == 'posix' and os.geteuid() == 0:
+            os.chown(fm_root / '.requests.lock', 0, reseller.pwd.getpwnam('hestiaweb').pw_gid)
+        (fm_root / '.requests.lock').chmod(0o640)
+        fm_patch = mock.patch.object(reseller, 'FILEGATOR_TMP', fm_root)
+        fm_patch.start()
+        self.addCleanup(fm_patch.stop)
 
     def request(self, actor, action, **fields):
         return self.service.dispatch(dict(actor=actor, action=action, **fields))
@@ -105,8 +115,6 @@ class AuthorizationTests(unittest.TestCase):
         panel.mkdir()
         (panel / '.addon-owner').write_text('reseller-for-hestia\nmanifest-v1\n')
         storage = Path(self.temporary.name) / 'filegator-tmp'
-        storage.mkdir(mode=0o711)
-        (storage / '.addon-owner').write_text('reseller-for-hestia\nmanifest-v1\n')
         home = Path(self.temporary.name) / 'customer-home'
         home.mkdir()
         account = types.SimpleNamespace(pw_uid=os.getuid(), pw_gid=os.getgid())
@@ -765,6 +773,27 @@ class AuthorizationTests(unittest.TestCase):
         self.assertEqual(self.commands, [])
 
     @unittest.skipUnless(os.name == 'posix' and os.geteuid() == 0,
+                         'File Manager request locks require root on Linux')
+    def test_file_manager_request_blocks_customer_reassignment_and_deletion(self):
+        gate = reseller.FILEGATOR_TMP / '.requests.lock'
+        with gate.open('rb') as handle:
+            reseller.fcntl.flock(handle, reseller.fcntl.LOCK_SH)
+            for actor, action, fields in (
+                ('admin', 'transfer-customer',
+                 {'reseller': 'resellerone', 'destination': 'resellertwo'}),
+                ('resellerone', 'delete-customer', {'confirm': 'clientone'}),
+                ('resellerone', 'suspend', {}),
+                ('resellerone', 'change-package', {'package': 'basic'}),
+            ):
+                with self.subTest(action=action), self.assertRaisesRegex(
+                        reseller.Refused, 'File Manager request is still running'):
+                    self.request(actor, action, customer='clientone', **fields)
+        self.assertEqual(self.commands, [])
+        self.assertEqual(self.service.db.execute(
+            'SELECT reseller FROM customers WHERE username=?',
+            ('clientone',)).fetchone()[0], 'resellerone')
+
+    @unittest.skipUnless(os.name == 'posix' and os.geteuid() == 0,
                          'Customer change locks require root on Linux')
     def test_foreign_mutation_does_not_create_customer_lock(self):
         with self.assertRaises(reseller.Refused):
@@ -950,7 +979,13 @@ class AuthorizationTests(unittest.TestCase):
             self.accounts.pop('clientone')
             raise RuntimeError('simulated process failure after Hestia deletion')
         self.service.runner = deleted_then_failed
-        with self.assertRaises(reseller.Refused), mock.patch.object(reseller.pwd, 'getpwnam', side_effect=KeyError):
+        native_getpwnam = reseller.pwd.getpwnam
+        def absent_customer(username):
+            if username == 'hestiaweb':
+                return native_getpwnam(username)
+            raise KeyError(username)
+        with self.assertRaises(reseller.Refused), mock.patch.object(
+                reseller.pwd, 'getpwnam', side_effect=absent_customer):
             self.request('resellerone', 'delete-customer', customer='clientone', confirm='clientone')
         self.assertEqual(self.commands, [('v-delete-user', 'clientone')])
         self.assertEqual(self.service._pending('clientone')['kind'], 'delete-customer')

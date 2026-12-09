@@ -1721,6 +1721,32 @@ class Service:
             self.customer_change_lock_fd = None
             os.close(fd)
 
+    @contextmanager
+    def _file_manager_request_gate(self):
+        """Prevent a FileGator request from outliving ownership or suspension."""
+        if os.name != 'posix':
+            yield
+            return
+        path = FILEGATOR_TMP / '.requests.lock'
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        except OSError as exc:
+            raise Refused('File Manager request lock is unavailable.') from exc
+        try:
+            info = os.fstat(fd)
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or
+                    info.st_gid != pwd.getpwnam('hestiaweb').pw_gid or
+                    info.st_nlink != 1 or stat.S_IMODE(info.st_mode) != 0o640 or
+                    os.read(fd, 128) != b'# Managed by reseller-for-hestia\n'):
+                raise Refused('File Manager request lock changed.')
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as exc:
+                raise Refused('File Manager request is still running.') from exc
+            yield
+        finally:
+            os.close(fd)
+
     def _change_web_ip(self, actor, username, domain, item, target):
         available = self._web_ips(username)
         if not isinstance(target, str) or target not in available:
@@ -4545,6 +4571,7 @@ class Service:
             (request.get('kind') == 'mail' and request.get('operation') == 'dkim-selector-change'))
         customer_action = action in (
             'transfer-customer', 'delete-customer', 'file-manager-open',
+            'change-package', 'suspend', 'unsuspend',
             'database-sso', 'account-change',
             'terminal-status', 'terminal-open', 'terminal-read', 'terminal-write',
             'terminal-resize', 'terminal-close',
@@ -4564,6 +4591,10 @@ class Service:
                     raise Refused('Reseller access required.')
                 self.customer(username, actor)
             with self._customer_change_lock(username):
+                if action in ('transfer-customer', 'delete-customer',
+                              'change-package', 'suspend'):
+                    with self._file_manager_request_gate():
+                        return self._dispatch(request)
                 return self._dispatch(request)
         return self._dispatch(request)
 
