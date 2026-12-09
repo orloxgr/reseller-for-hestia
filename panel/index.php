@@ -422,6 +422,10 @@ if ($role === 'reseller' && $selectedCustomer !== '' && !$selectedCustomerVisibl
     exit('Customer unavailable.');
 }
 $view = is_string($_GET['view'] ?? null) ? $_GET['view'] : ($selectedCustomer === '' ? 'user' : 'web');
+if ($role === 'reseller' && $selectedCustomer !== '' && $view === 'account' &&
+    ($_GET['fm_error'] ?? null) === 'sftp') {
+    $failure = 'Hestia File Manager cannot connect to local SFTP. Ask the administrator to check File Manager and SSH host-key compatibility.';
+}
 if ($role === 'reseller' && $selectedCustomer === '' &&
     !in_array($view, ['user', 'web', 'dns', 'mail', 'db', 'cron', 'backup'], true)) {
     http_response_code(404);
