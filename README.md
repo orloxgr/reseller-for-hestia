@@ -15,6 +15,7 @@ An independent reseller addon for [HestiaCP](https://hestiacp.com/). An administ
 - Follow the signed-in user's Hestia theme, including the built-in dark theme. The addon uses Hestia's stylesheets and panel layout, navigation, toolbar, form, button and responsive list components without changing Hestia files. Customer actions stay on addon-owned routes with ownership checks.
 - Manage customer WEB, DNS, MAIL, databases, cron jobs, backups, files and account settings. WEB domains can use a selected IP and optionally create their DNS zone and MAIL domain. WEB and MAIL domains can generate or replace manual certificates through Hestia's native commands. Customers can still sign in to their own Hestia accounts.
 - A WEB alias can optionally add its matching A/AAAA record when it is a one-label subdomain of an existing customer DNS zone. Removing a WEB alias leaves DNS records intact; remove them explicitly in the DNS screen if needed.
+- FTP accounts can start in an existing customer-owned folder within their WEB domain. WEB and MAIL backup exclusions accept multiple paths or mailboxes in a single domain entry, as in Hestia.
 - Optionally email credentials when creating a reseller, customer, MAIL, FTP or database account, or changing a MAIL or FTP password. The email is requested only after a successful operation and contains the password in plain text, as in Hestia's native forms.
 - Use Hestia's available Quick Install apps, database tools, backup providers and optional Restic snapshots where configured by the administrator.
 - Open Hestia's native FileGator for an owned customer, with customer-specific SFTP access and a separate temporary directory. File browsing, uploads, downloads, editing, search, ZIP operations and deletion use the installed FileGator. A Web Terminal is available when Hestia enables it and the customer has an allowed shell.
@@ -27,7 +28,7 @@ The addon checks customer ownership and package policy on each privileged reques
 Requires a local HestiaCP installation, Python 3, Git and root access. This candidate was tested with HestiaCP 1.10.10. On a test server:
 
 ```sh
-bash -o pipefail -c 'curl -fsSL https://raw.githubusercontent.com/orloxgr/reseller-for-hestia/v0.1.35/tools/bootstrap.sh | sudo sh -s -- install v0.1.35'
+bash -o pipefail -c 'curl -fsSL https://raw.githubusercontent.com/orloxgr/reseller-for-hestia/v0.1.36/tools/bootstrap.sh | sudo sh -s -- install v0.1.36'
 ```
 
 The installer checks out the specified release tag in a temporary directory, installs the addon, and removes that checkout. Review the script at the same URL before running it as root. Omitting the tag uses the latest development `main` branch. Upgrade and uninstall refuse changed addon-managed files; releases carry an inventory of their code files so unrelated content is not overwritten or removed.
@@ -39,7 +40,7 @@ Sign in to Hestia as an administrator, open **Reseller**, create a reseller and 
 ## Upgrade
 
 ```sh
-bash -o pipefail -c 'curl -fsSL https://raw.githubusercontent.com/orloxgr/reseller-for-hestia/v0.1.35/tools/bootstrap.sh | sudo sh -s -- upgrade v0.1.35'
+bash -o pipefail -c 'curl -fsSL https://raw.githubusercontent.com/orloxgr/reseller-for-hestia/v0.1.36/tools/bootstrap.sh | sudo sh -s -- upgrade v0.1.36'
 ```
 
 When upgrading from the old Files screen, the installer checks for active file jobs and cleans interrupted staging with the previous release before switching. After a successful switch, it removes that release and its custom file worker.
