@@ -2262,6 +2262,50 @@ class AuthorizationTests(unittest.TestCase):
                                 kind='mail-dns', domain='site.example')
         self.assertFalse(any('_domainkey' in item['name'] for item in response['records']))
 
+    def test_mail_dns_help_follows_native_web_ip_or_dedicated_default(self):
+        (self.service.hestia / 'conf').mkdir()
+        (self.service.hestia / 'conf/hestia.conf').write_text("WEB_SYSTEM='nginx'\n")
+        web_ip = {'value': None}
+        def runner(*args):
+            if args[0] == 'v-list-mail-domains':
+                return json.dumps({'site.example': {'DKIM': 'no'}})
+            if args[0] == 'v-list-mail-domain':
+                return json.dumps({'site.example': {'DKIM': 'no'}})
+            if args[0] == 'v-list-web-domains':
+                return json.dumps({'site.example': ({'IP': '', 'IP6': '2001:db8::20'}
+                                                    if web_ip['value'] == 'ipv6' else
+                                                    {'IP': web_ip['value']})}
+                                  if web_ip['value'] else {})
+            if args[0] == 'v-list-user-ips':
+                return json.dumps({
+                    '192.0.2.10': {'OWNER': 'admin', 'STATUS': 'shared',
+                                   'NAT': '203.0.113.7'},
+                    '192.0.2.20': {'OWNER': 'clientone', 'STATUS': 'dedicated',
+                                   'NAT': '203.0.113.20'},
+                    '2001:db8::20': {'OWNER': 'clientone', 'STATUS': 'dedicated',
+                                     'NAT': ''},
+                })
+            if args[0] == 'v-list-sys-config':
+                return json.dumps({'config': {}})
+            return ''
+        self.service.runner = runner
+
+        def guidance():
+            return self.request('resellerone', 'resource-list', customer='clientone',
+                                kind='mail-dns', domain='site.example')['records']
+
+        self.assertEqual(guidance()[0]['value'], '203.0.113.20')
+        web_ip['value'] = '192.0.2.10'
+        self.assertEqual(guidance()[0]['value'], '203.0.113.7')
+        web_ip['value'] = '203.0.113.7'
+        self.assertEqual(guidance()[0]['value'], '203.0.113.7')
+        web_ip['value'] = 'ipv6'
+        self.assertEqual((guidance()[0]['type'], guidance()[0]['value']),
+                         ('AAAA', '2001:db8::20'))
+        web_ip['value'] = '198.51.100.99'
+        with self.assertRaisesRegex(reseller.Refused, 'Related WEB domain IP'):
+            guidance()
+
     def test_backup_exclusions_validate_ownership_and_native_file(self):
         saved = []
         def runner(*args):

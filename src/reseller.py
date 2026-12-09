@@ -1896,18 +1896,41 @@ class Service:
 
     def _mail_dns_records(self, username, domain, mail):
         ips = self._json_cli('v-list-user-ips', username)
-        address = None
-        for key, value in reversed(list(ips.items())):
-            if not isinstance(value, dict):
-                continue
-            candidate = value.get('NAT') or key
+        if len(ips) > 128:
+            raise Refused('Too many available Hestia IP addresses.')
+        available = []
+        for key, value in ips.items():
+            if not isinstance(key, str) or not isinstance(value, dict):
+                raise Refused('Customer mail IP address is unavailable.')
             try:
-                address = ipaddress.ip_address(candidate)
-            except (TypeError, ValueError):
-                continue
-            break
-        if address is None:
+                local = ipaddress.ip_address(key)
+                public = ipaddress.ip_address(value.get('NAT') or key)
+            except (TypeError, ValueError) as exc:
+                raise Refused('Customer mail IP address is unavailable.') from exc
+            available.append((local, public, value.get('OWNER') == username))
+        if not available:
             raise Refused('Customer mail IP address is unavailable.')
+
+        # Hestia inherits a same-name WEB domain's IP for MAIL. Otherwise its
+        # get_user_ip selects the first customer-owned IPv4 before shared IPv4.
+        web = self._resource(username, 'web') if self.services()['web'] else {}
+        web_domain = web.get(domain)
+        web_ip = ((web_domain.get('IP') or web_domain.get('IP6'))
+                  if isinstance(web_domain, dict) else None)
+        if web_ip:
+            try:
+                selected = ipaddress.ip_address(web_ip)
+            except (TypeError, ValueError) as exc:
+                raise Refused('Related WEB domain IP address is unavailable.') from exc
+            matches = [public for local, public, _ in available
+                       if selected in (local, public)]
+            if not matches:
+                raise Refused('Related WEB domain IP address is unavailable.')
+            address = matches[0]
+        else:
+            address = min(
+                available, key=lambda entry: (entry[0].version != 4,
+                                              not entry[2], str(entry[0])))[1]
         ip_type = 'A' if address.version == 4 else 'AAAA'
         ip_spf = 'ip4' if address.version == 4 else 'ip6'
         records = [dict(name='mail.' + domain, type=ip_type, value=str(address), ttl=14400),
