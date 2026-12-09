@@ -100,18 +100,32 @@ $config['services']['Filegator\\Services\\Auth\\AuthInterface'] = [
         'private_repos' => false,
     ],
 ];
+$adapterFactory = static function () use ($filegatorCustomer, $filegatorKey, $filegatorPort) {
+    return new \League\Flysystem\Sftp\SftpAdapter([
+        'host' => '127.0.0.1',
+        'port' => $filegatorPort,
+        'username' => $filegatorCustomer,
+        'privateKey' => $filegatorKey,
+        'root' => '/home/' . $filegatorCustomer,
+        'timeout' => 10,
+        'directoryPerm' => 0755,
+    ]);
+};
 $config['services']['Filegator\\Services\\Storage\\Filesystem']['config']['adapter'] =
-    static function () use ($filegatorCustomer, $filegatorKey, $filegatorPort) {
-        return new \League\Flysystem\Sftp\SftpAdapter([
-            'host' => '127.0.0.1',
-            'port' => $filegatorPort,
-            'username' => $filegatorCustomer,
-            'privateKey' => $filegatorKey,
-            'root' => '/home/' . $filegatorCustomer,
-            'timeout' => 10,
-            'directoryPerm' => 0755,
-        ]);
-    };
+    $adapterFactory;
+
+// FileGator connects only after its page loads, leaving a generic HTTP 500
+// when local SFTP is unavailable. Check the same native adapter on first entry.
+if (($_SERVER['REQUEST_METHOD'] ?? '') === 'GET' && !array_key_exists('r', $_GET)) {
+    try {
+        $adapterFactory()->connect();
+    } catch (\Throwable $failure) {
+        error_log('Reseller File Manager SFTP preflight failed: ' . $failure->getMessage());
+        header('Location: /plugins/reseller/?customer=' . rawurlencode($filegatorCustomer) .
+               '&view=account&fm_error=sftp', true, 303);
+        exit;
+    }
+}
 
 new \Filegator\App(new \Filegator\Config\Config($config),
     \Filegator\Kernel\Request::createFromGlobals(), new \Filegator\Kernel\Response(),
