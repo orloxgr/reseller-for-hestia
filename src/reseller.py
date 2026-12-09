@@ -1513,6 +1513,43 @@ class Service:
             return '*.' + self._domain(value[2:])
         return self._domain(value)
 
+    def _web_alias_dns_plan(self, username, domain, alias, web):
+        """Plan one exact A/AAAA record without the native helper's zone creation."""
+        if not self.services()['dns']:
+            raise Refused('Hestia DNS service is unavailable.')
+        suffix = '.' + domain
+        label = alias[:-len(suffix)] if alias.endswith(suffix) else ''
+        if not re.fullmatch(r'(?:\*|[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)', label):
+            raise Refused('Add DNS for this alias separately in the DNS tab.')
+        zones = self._resource(username, 'dns')
+        zone = zones.get(domain)
+        if not isinstance(zone, dict):
+            raise Refused('Create this customer’s DNS zone before syncing a WEB alias.')
+        if zone.get('SUSPENDED') != 'no':
+            raise Refused('The DNS zone is suspended or unavailable.')
+        available = self._web_ips(username)
+        address = web.get('IP')
+        public = available.get(address)
+        if public is None and address in available.values():
+            public = address
+        if public is None:
+            raise Refused('WEB domain IP is unavailable for DNS synchronization.')
+        record_type = 'AAAA' if ipaddress.ip_address(public).version == 6 else 'A'
+        records = self._json_cli('v-list-dns-records', username, domain)
+        matching = []
+        for record in records.values():
+            if not isinstance(record, dict):
+                raise Refused('DNS records need administrator review.')
+            if record.get('RECORD') == label:
+                matching.append(record)
+        if matching:
+            if (len(matching) == 1 and matching[0].get('TYPE') == record_type and
+                    matching[0].get('VALUE') == public and
+                    matching[0].get('SUSPENDED') == 'no'):
+                return None
+            raise Refused('An existing DNS record for this alias needs review in the DNS tab.')
+        return label, record_type, public
+
     def _redirect(self, value):
         if not isinstance(value, str) or not (1 <= len(value) <= 2048) or value != value.lower():
             raise Refused('Invalid web redirect.')
@@ -2771,8 +2808,13 @@ class Service:
                 domain = self._domain(request.get('domain'))
                 item = self._web_domain(username, domain)
                 templates_editable = self._user_policy_enabled('POLICY_USER_EDIT_WEB_TEMPLATES')
+                dns_zone = (self._resource(username, 'dns').get(domain)
+                            if self.services()['dns'] else None)
+                dns_zone_available = (isinstance(dns_zone, dict) and
+                                      dns_zone.get('SUSPENDED') == 'no')
                 return dict(customer=username, kind=kind, domain=domain,
                             item=self._public_resource(kind, {domain: item})[domain],
+                            dns_zone_available=dns_zone_available,
                             stats_options=self._stats_options(),
                             fastcgi_available=self._fastcgi_available(),
                             available_ips=[dict(ip=ip, public=public)
@@ -3103,7 +3145,8 @@ class Service:
                     self.runner('v-' + ('add' if enable else 'delete') + '-web-domain-' +
                                 ('ssl-force' if field == 'SSL_FORCE' else 'ssl-hsts'),
                                 username, domain)
-            elif operation in ('alias-add', 'alias-delete', 'redirect-add', 'redirect-delete',
+            elif operation in ('alias-add', 'alias-delete', 'alias-dns-add',
+                               'redirect-add', 'redirect-delete',
                                'stats-enable', 'stats-change', 'stats-disable', 'stats-auth-set',
                                'stats-auth-disable', 'ftp-add', 'ftp-password',
                                'ftp-delete', 'ftp-path'):
@@ -3111,7 +3154,27 @@ class Service:
                 if operation.startswith('alias-'):
                     alias = self._web_alias(request.get('alias'))
                     if operation == 'alias-add':
+                        sync = request.get('sync_dns', '')
+                        if sync not in ('', 'yes'):
+                            raise Refused('Invalid alias DNS option.')
+                        if alias in item.get('ALIAS', '').split(','):
+                            raise Refused('WEB alias already exists.')
+                        dns_plan = (self._web_alias_dns_plan(username, domain, alias, item)
+                                    if sync == 'yes' else None)
                         self.runner('v-add-web-domain-alias', username, domain, alias, 'yes')
+                        if dns_plan is not None:
+                            try:
+                                self.runner('v-add-dns-record', username, domain,
+                                            dns_plan[0], dns_plan[1], dns_plan[2])
+                            except (Refused, OSError, subprocess.TimeoutExpired) as exc:
+                                raise Refused('WEB alias was added, but DNS was not. Use “Ensure matching DNS” on this alias after checking the DNS tab.') from exc
+                    elif operation == 'alias-dns-add':
+                        if alias not in item.get('ALIAS', '').split(','):
+                            raise Refused('Alias does not belong to this WEB domain.')
+                        dns_plan = self._web_alias_dns_plan(username, domain, alias, item)
+                        if dns_plan is not None:
+                            self.runner('v-add-dns-record', username, domain,
+                                        dns_plan[0], dns_plan[1], dns_plan[2])
                     else:
                         if alias not in item.get('ALIAS', '').split(','):
                             raise Refused('Alias does not belong to this domain.')
