@@ -1,14 +1,14 @@
 <?php
 declare(strict_types=1);
 
-/** Apply one state change to resources shown on the reseller's current aggregate page. */
+/** Apply one confirmed action to resources shown on the reseller's current aggregate page. */
 function reseller_bulk_resources(array $query, array $form, string $actor, callable $bridge): array
 {
     $kind = $query['view'] ?? null;
     $operation = $form['bulk_operation'] ?? null;
     $selected = $form['selected_resources'] ?? null;
     if (isset($query['customer']) || !in_array($kind, ['web', 'dns', 'mail', 'db', 'cron'], true) ||
-        !in_array($operation, ['suspend', 'unsuspend'], true) ||
+        !in_array($operation, ['suspend', 'unsuspend', 'delete'], true) ||
         !is_array($selected) || count($selected) < 1 || count($selected) > 20 ||
         array_keys($selected) !== range(0, count($selected) - 1)) {
         return ['message' => '', 'failure' => 'Select 1–20 resources and an action.'];
@@ -46,6 +46,12 @@ function reseller_bulk_resources(array $query, array $form, string $actor, calla
         $pairs[$key] = $pair;
     }
 
+    if ($operation === 'delete' &&
+        ($form['confirm_bulk_delete'] ?? null) !== 'DELETE ' . count($pairs)) {
+        return ['message' => '', 'failure' => 'Type DELETE ' . count($pairs) .
+                ' to confirm permanent deletion.'];
+    }
+
     $current = $bridge(['actor' => $actor, 'action' => 'resource-list-all',
                         'kind' => $kind, 'page' => (int) $pageRaw, 'query' => $search]);
     if (empty($current['ok']) || ($current['kind'] ?? null) !== $kind ||
@@ -60,7 +66,8 @@ function reseller_bulk_resources(array $query, array $form, string $actor, calla
     }
     foreach ($pairs as $key => $_pair) {
         if (!isset($visible[$key]) ||
-            (($visible[$key]['SUSPENDED'] ?? '') === 'yes') !== ($operation === 'unsuspend')) {
+            ($operation !== 'delete' &&
+             (($visible[$key]['SUSPENDED'] ?? '') === 'yes') !== ($operation === 'unsuspend'))) {
             return ['message' => '', 'failure' => 'Selected resource access or state changed. Refresh the list.'];
         }
     }
@@ -78,6 +85,7 @@ function reseller_bulk_resources(array $query, array $form, string $actor, calla
             $request['operation'] = $operation;
             $request[$kind === 'db' ? 'database' : 'domain'] = $pair['name'];
         }
+        if ($operation === 'delete') $request['confirm'] = $pair['name'];
         $changed = $bridge($request);
         $label = $pair['customer'] . '/' . $pair['name'];
         if (!empty($changed['ok']) && ($changed['customer'] ?? null) === $pair['customer'] &&
@@ -88,6 +96,8 @@ function reseller_bulk_resources(array $query, array $form, string $actor, calla
         }
     }
     $count = count($succeeded);
-    return ['message' => $count . ($count === 1 ? ' resource updated.' : ' resources updated.'),
-            'failure' => $failed ? 'Could not update: ' . implode(', ', $failed) . '. Refresh the list.' : ''];
+    $verb = $operation === 'delete' ? 'deleted' : 'updated';
+    return ['message' => $count . ($count === 1 ? ' resource ' : ' resources ') . $verb . '.',
+            'failure' => $failed ? 'Could not ' . ($operation === 'delete' ? 'delete' : 'update') .
+                ': ' . implode(', ', $failed) . '. Refresh the list.' : ''];
 }

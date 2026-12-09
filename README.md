@@ -11,6 +11,7 @@ An independent reseller addon for [HestiaCP](https://hestiacp.com/). An administ
 - Open a customer's WEB site, its enabled visitor statistics, or enabled webmail directly from the relevant Hestia-style service list.
 - Select up to 20 owned customers in the USER list to suspend or restore them together. Each account is checked again before the native Hestia action; any partial failure is reported by username.
 - Select up to 20 owned WEB, DNS, MAIL, database or CRON resources from a combined service list to suspend or restore them together. The whole selection is checked against the current list before any action, and each resource is checked again by the backend.
+- Delete an owned WEB, DNS, MAIL, database or CRON resource directly from its combined list row, or delete up to 20 selected resources after typing the exact selection count. The addon checks the current page before a batch deletion and checks each resource again before its native Hestia delete command.
 - Start a new WEB, DNS, MAIL, database, CRON or backup item from its combined service list by choosing an owned customer. Manage and suspend or restore an item directly from its row. Select-all is available when the current page fits the 20-item bulk limit.
 - Admin package approvals govern new customer accounts and package changes. Revoking an approval does not silently change existing native Hestia accounts.
 - Follow the signed-in user's Hestia theme, including the built-in dark theme. The addon uses Hestia's stylesheets and panel layout, navigation, toolbar, form, button and responsive list components without changing Hestia files. Customer actions stay on addon-owned routes with ownership checks.
@@ -30,7 +31,7 @@ The addon checks customer ownership and package policy on each privileged reques
 Requires a local HestiaCP installation, Python 3, Git and root access. This candidate was tested with HestiaCP 1.10.10. On a test server:
 
 ```sh
-bash -o pipefail -c 'curl -fsSL https://raw.githubusercontent.com/orloxgr/reseller-for-hestia/v0.1.38/tools/bootstrap.sh | sudo sh -s -- install v0.1.38'
+bash -o pipefail -c 'curl -fsSL https://raw.githubusercontent.com/orloxgr/reseller-for-hestia/v0.1.39/tools/bootstrap.sh | sudo sh -s -- install v0.1.39'
 ```
 
 The installer checks out the specified release tag in a temporary directory, installs the addon, and removes that checkout. Review the script at the same URL before running it as root. Omitting the tag uses the latest development `main` branch. Upgrade and uninstall refuse changed addon-managed files; releases carry an inventory of their code files so unrelated content is not overwritten or removed.
@@ -42,7 +43,7 @@ Sign in to Hestia as an administrator, open **Reseller**, create a reseller and 
 ## Upgrade
 
 ```sh
-bash -o pipefail -c 'curl -fsSL https://raw.githubusercontent.com/orloxgr/reseller-for-hestia/v0.1.38/tools/bootstrap.sh | sudo sh -s -- upgrade v0.1.38'
+bash -o pipefail -c 'curl -fsSL https://raw.githubusercontent.com/orloxgr/reseller-for-hestia/v0.1.39/tools/bootstrap.sh | sudo sh -s -- upgrade v0.1.39'
 ```
 
 When upgrading from the old Files screen, the installer checks for active file jobs and cleans interrupted staging with the previous release before switching. After a successful switch, it removes that release and its custom file worker.

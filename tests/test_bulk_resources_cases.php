@@ -37,6 +37,29 @@ verify($calls[1]['action'] === 'resource-change' && $calls[1]['customer'] === 'c
        $calls[1]['domain'] === 'a.example.test' && $calls[1]['operation'] === 'suspend',
        'WEB batch sent the wrong resource operation.');
 
+$deleteForm = ['bulk_operation' => 'delete',
+               'selected_resources' => $form['selected_resources']];
+$calls = [];
+$result = reseller_bulk_resources($query, $deleteForm, 'seller', $bridge);
+verify($result['failure'] !== '' && !$calls, 'Unconfirmed delete reached the backend.');
+$deleteForm['confirm_bulk_delete'] = 'DELETE 1';
+$result = reseller_bulk_resources($query, $deleteForm, 'seller', $bridge);
+verify($result['failure'] !== '' && !$calls, 'Wrong delete count reached the backend.');
+$deleteForm['confirm_bulk_delete'] = 'DELETE 2';
+$rows[1]['item']['SUSPENDED'] = 'yes';
+$result = reseller_bulk_resources($query, $deleteForm, 'seller', $bridge);
+verify($result['failure'] === '' && $result['message'] === '2 resources deleted.' &&
+       count($calls) === 3 && $calls[1]['operation'] === 'delete' &&
+       $calls[1]['confirm'] === 'a.example.test' && $calls[2]['confirm'] === 'b.example.test',
+       'Confirmed delete did not route both owned WEB resources.');
+$rows[1]['item']['SUSPENDED'] = 'no';
+$calls = [];
+$deleteForm['selected_resources'][] = selection('foreign', 'f.example.test');
+$deleteForm['confirm_bulk_delete'] = 'DELETE 3';
+$result = reseller_bulk_resources($query, $deleteForm, 'seller', $bridge);
+verify($result['failure'] !== '' && count($calls) === 1,
+       'Mixed foreign delete changed an owned resource.');
+
 $calls = [];
 $form['selected_resources'][] = selection('foreign', 'f.example.test');
 $result = reseller_bulk_resources($query, $form, 'seller', $bridge);
@@ -69,6 +92,13 @@ $result = reseller_bulk_resources(['view' => 'db'],
     'seller', $bridge);
 verify($result['failure'] === '' && ($calls[1]['database'] ?? null) === 'clienta_db' &&
        $calls[1]['operation'] === 'unsuspend', 'Database restore routed incorrectly.');
+$calls = [];
+$result = reseller_bulk_resources(['view' => 'db'],
+    ['bulk_operation' => 'delete', 'confirm_bulk_delete' => 'DELETE 1',
+     'selected_resources' => [selection('clienta', 'clienta_db')]], 'seller', $bridge);
+verify($result['failure'] === '' && $calls[1]['operation'] === 'delete' &&
+       $calls[1]['database'] === 'clienta_db' && $calls[1]['confirm'] === 'clienta_db',
+       'Database delete routed incorrectly.');
 
 $calls = [];
 $rows = [['customer' => 'clienta', 'name' => '4', 'item' => ['SUSPENDED' => 'no']]];
@@ -77,6 +107,13 @@ $result = reseller_bulk_resources(['view' => 'cron'],
     'seller', $bridge);
 verify($result['failure'] === '' && $calls[1] === ['actor' => 'seller', 'customer' => 'clienta',
        'action' => 'cron-suspend', 'job' => '4'], 'CRON suspend routed incorrectly.');
+$calls = [];
+$result = reseller_bulk_resources(['view' => 'cron'],
+    ['bulk_operation' => 'delete', 'confirm_bulk_delete' => 'DELETE 1',
+     'selected_resources' => [selection('clienta', '4')]], 'seller', $bridge);
+verify($result['failure'] === '' && $calls[1] === ['actor' => 'seller', 'customer' => 'clienta',
+       'action' => 'cron-delete', 'job' => '4', 'confirm' => '4'],
+       'CRON delete routed incorrectly.');
 
 $calls = [];
 $rows = [
@@ -124,7 +161,9 @@ require __DIR__ . '/../panel/aggregate_resources.php';
 $markup = ob_get_clean();
 verify(strpos($markup, 'id="reseller-bulk-resources"') !== false &&
        strpos($markup, 'name="selected_resources[]"') !== false &&
-       strpos($markup, 'id="reseller-select-all-resources"') !== false,
+       strpos($markup, 'id="reseller-select-all-resources"') !== false &&
+       strpos($markup, 'name="confirm_bulk_delete"') !== false &&
+       strpos($markup, 'value="delete"') !== false,
        'Aggregate WEB list did not render bulk controls.');
 verify(strpos($markup, 'id="reseller-add-customer"') !== false &&
        strpos($markup, 'value="clienta"') !== false &&

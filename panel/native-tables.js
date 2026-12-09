@@ -34,4 +34,29 @@ document.addEventListener('DOMContentLoaded', () => {
       });
     }
   }
+  const bulkResources = document.getElementById('reseller-bulk-resources');
+  if (bulkResources) {
+    const operation = bulkResources.querySelector('select[name="bulk_operation"]');
+    const label = bulkResources.querySelector('.reseller-bulk-delete-confirm');
+    const confirmation = label?.querySelector('input[name="confirm_bulk_delete"]');
+    const choices = document.querySelectorAll('input[name="selected_resources[]"]');
+    if (operation && label && confirmation) {
+      let expected = '';
+      const updateConfirmation = () => {
+        const next = `DELETE ${Array.from(choices).filter(choice => choice.checked).length}`;
+        if (next !== expected) confirmation.value = '';
+        expected = next;
+        const deleting = operation.value === 'delete';
+        bulkResources.classList.toggle('is-deleting', deleting);
+        label.hidden = !deleting;
+        confirmation.disabled = !deleting;
+        confirmation.required = deleting;
+        confirmation.placeholder = next;
+        confirmation.setAttribute('aria-label', `Type ${next} to confirm deletion`);
+      };
+      operation.addEventListener('change', updateConfirmation);
+      for (const choice of choices) choice.addEventListener('change', updateConfirmation);
+      updateConfirmation();
+    }
+  }
 });
