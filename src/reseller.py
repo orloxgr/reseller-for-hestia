@@ -4556,6 +4556,8 @@ class Service:
         if not isinstance(request, dict):
             raise Refused('Invalid request.')
         action = request.get('action')
+        if not isinstance(action, str) or not (1 <= len(action) <= 64):
+            raise Refused('Invalid action.')
         actor = identifier(request.get('actor'), USER, 'actor')
         role, record = self.actor(actor)
         if action == 'status':

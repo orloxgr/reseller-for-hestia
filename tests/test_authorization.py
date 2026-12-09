@@ -66,6 +66,13 @@ class AuthorizationTests(unittest.TestCase):
     def request(self, actor, action, **fields):
         return self.service.dispatch(dict(actor=actor, action=action, **fields))
 
+    def test_malformed_action_is_refused_without_running_hestia_commands(self):
+        for action in (None, {}, [], 0, '', 'a' * 65):
+            with self.subTest(action=action), self.assertRaisesRegex(reseller.Refused,
+                                                                      'Invalid action'):
+                self.request('resellerone', action)
+        self.assertEqual(self.commands, [])
+
     @unittest.skipUnless(os.name == 'posix', 'Linux file locks required')
     def test_native_user_lifecycle_calls_are_spaced_across_requests(self):
         now = [1000.0]
