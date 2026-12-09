@@ -64,6 +64,7 @@ class AuthorizationTests(unittest.TestCase):
                                 ('clienttwo', 'resellertwo', 'client-2'))
         fm_root = root / 'filegator-tmp'
         fm_root.mkdir(mode=0o711)
+        (fm_root / '.addon-owner').write_text('reseller-for-hestia\nmanifest-v1\n')
         (fm_root / '.requests.lock').write_text('# Managed by reseller-for-hestia\n')
         (fm_root / '.requests.lock').chmod(0o644)
         fm_patch = mock.patch.object(reseller, 'FILEGATOR_TMP', fm_root)
@@ -112,8 +113,6 @@ class AuthorizationTests(unittest.TestCase):
         panel.mkdir()
         (panel / '.addon-owner').write_text('reseller-for-hestia\nmanifest-v1\n')
         storage = Path(self.temporary.name) / 'filegator-tmp'
-        storage.mkdir(mode=0o711)
-        (storage / '.addon-owner').write_text('reseller-for-hestia\nmanifest-v1\n')
         home = Path(self.temporary.name) / 'customer-home'
         home.mkdir()
         account = types.SimpleNamespace(pw_uid=os.getuid(), pw_gid=os.getgid())
