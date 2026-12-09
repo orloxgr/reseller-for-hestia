@@ -2547,6 +2547,10 @@ class Service:
                 if (not isinstance(name, str) or not isinstance(suffix, str) or
                         len(name) + len(suffix) > 1024):
                     raise Refused('Backup exclusions are invalid.')
+                # Hestia's JSON format joins multiple WEB/MAIL suffixes with
+                # commas although the stored exclusion uses colons.
+                if field in ('WEB', 'MAIL'):
+                    suffix = suffix.replace(',', ':')
                 values.append(name + (':' + suffix if suffix else ''))
             result[field.lower()] = values
         return result
@@ -2560,21 +2564,27 @@ class Service:
             entries = [] if not raw.strip() else [item.strip() for item in raw.split(',')]
             if len(entries) > 100 or any(not item for item in entries) or len(set(entries)) != len(entries):
                 raise Refused('Invalid backup exclusions.')
+            seen_domains = set()
             for entry in entries:
                 if '..' in entry or "'" in entry or any(ord(char) < 33 or ord(char) > 126
                                                    for char in entry):
                     raise Refused('Invalid backup exclusion entry.')
                 if field in ('web', 'mail'):
                     parts = entry.split(':')
-                    if len(parts) > 2 or not parts[0]:
+                    if len(parts) > 101 or not all(parts):
                         raise Refused('Invalid backup exclusion entry.')
+                    domain_key = parts[0].casefold()
+                    if domain_key in seen_domains:
+                        raise Refused('Combine exclusions for the same domain into one entry.')
+                    seen_domains.add(domain_key)
                     if parts[0] != '*':
                         domain = self._domain(parts[0])
                         self._resource(username, field, domain)
-                    if len(parts) == 2:
+                    for segment in parts[1:]:
                         if field == 'mail':
-                            identifier(parts[1], LOCAL, 'mail exclusion')
-                        elif not re.fullmatch(r'[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*/?', parts[1]):
+                            identifier(segment, re.compile(r'^[A-Za-z0-9_.][A-Za-z0-9_.-]{0,63}$'),
+                                       'mail exclusion')
+                        elif not re.fullmatch(r'[A-Za-z0-9_.][A-Za-z0-9_.-]*(?:/[A-Za-z0-9_.-]+)*/?', segment):
                             raise Refused('Invalid web backup exclusion path.')
                 elif field == 'dns':
                     if entry != '*':
@@ -2597,10 +2607,10 @@ class Service:
             path.chmod(0o600)
             self.runner('v-update-user-backup-exclusions', username, str(path))
 
-    def _run_with_password(self, command, *args, password):
+    def _run_with_password(self, command, *args, password, trailing=()):
         secret = self._secret(password)
         try:
-            self.runner(command, *args, secret)
+            self.runner(command, *args, secret, *trailing)
         finally:
             Path(secret).unlink(missing_ok=True)
 
@@ -3255,8 +3265,18 @@ class Service:
                     account = username + '_' + suffix
                     if len(account) > 32 or account in item.get('FTP_USER', '').split(':'):
                         raise Refused('FTP account name is unavailable.')
-                    self._run_with_password('v-add-web-domain-ftp', username, domain, suffix,
-                                            password=self._password(request))
+                    ftp_path = request.get('ftp_path', '')
+                    if not isinstance(ftp_path, str):
+                        raise Refused('Invalid FTP folder.')
+                    if ftp_path:
+                        ftp_path = self._ftp_path(actor, username, domain, ftp_path)
+                    password = self._password(request)
+                    if ftp_path:
+                        self._run_with_password('v-add-web-domain-ftp', username, domain, suffix,
+                                                password=password, trailing=(ftp_path,))
+                    else:
+                        self._run_with_password('v-add-web-domain-ftp', username, domain, suffix,
+                                                password=password)
                 else:
                     account = self._ftp_account(username, item, request.get('ftp_user'))
                     if operation == 'ftp-password':

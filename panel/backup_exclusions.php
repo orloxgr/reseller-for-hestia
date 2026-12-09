@@ -8,8 +8,8 @@ if (empty($resources['ok']) || !is_array($resources['exclusions'] ?? null)):
 $exclusions = $resources['exclusions'];
 $labels = ['web' => 'WEB', 'dns' => 'DNS', 'mail' => 'MAIL',
            'db' => 'DB', 'cron' => 'CRON', 'user' => 'User files'];
-$hints = ['web' => 'domain or domain:path', 'dns' => 'domain',
-          'mail' => 'domain or domain:mailbox', 'db' => 'database',
+$hints = ['web' => 'domain or domain:path1:path2', 'dns' => 'domain',
+          'mail' => 'domain or domain:mailbox1:mailbox2', 'db' => 'database',
           'cron' => '* for all jobs', 'user' => 'directory or path'];
 ?>
 <section><p><a href="?customer=<?= rawurlencode($selectedCustomer) ?>&amp;view=backup">Back to backups</a></p>
