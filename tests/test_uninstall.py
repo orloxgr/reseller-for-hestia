@@ -70,6 +70,45 @@ class UninstallTests(unittest.TestCase):
         (self.native / 'user.conf').write_text("ROLE='user'\n")
         self.paths = paths
 
+    @unittest.skipUnless(os.name == 'posix' and os.geteuid() == 0,
+                         'PHP-FPM helper ownership requires root on Linux')
+    def test_opcache_helper_is_readable_only_by_hestiaweb(self):
+        captured = {}
+        original_mkstemp = tempfile.mkstemp
+
+        def capture_mkstemp(*args, **kwargs):
+            fd, filename = original_mkstemp(*args, **kwargs)
+            captured['filename'] = filename
+            return fd, filename
+
+        class ProbeSocket:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def settimeout(self, _seconds):
+                pass
+
+            def connect(self, _endpoint):
+                info = os.stat(captured['filename'])
+                captured['mode'] = info.st_mode & 0o777
+                captured['uid'] = info.st_uid
+                captured['gid'] = info.st_gid
+                raise RuntimeError('permission probe complete')
+
+        with patch.object(manage.Path, 'is_socket', return_value=True), \
+             patch.object(manage.tempfile, 'mkstemp', side_effect=capture_mkstemp), \
+             patch.object(manage.socket, 'socket', return_value=ProbeSocket()):
+            with self.assertRaisesRegex(RuntimeError, 'permission probe complete'):
+                manage.invalidate_panel_route()
+
+        self.assertEqual(captured['mode'], 0o640)
+        self.assertEqual(captured['uid'], 0)
+        self.assertEqual(captured['gid'], self.hestiaweb_gid)
+        self.assertFalse(Path(captured['filename']).exists())
+
     def test_removes_only_addon_owned_artifacts(self):
         (self.paths['STATE'] / '.user-lifecycle.lock').write_text(
             '# Managed by reseller-for-hestia\n1003.000000\n')

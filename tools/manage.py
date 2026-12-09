@@ -403,7 +403,8 @@ def invalidate_panel_route():
                          'opcache_invalidate(' + repr(str(ROUTE / 'index.php')) + ', true);\n'
                          'opcache_invalidate(__FILE__, true);\n'
                          'echo $ok ? "OK" : "FAIL";\n')
-        os.chmod(filename, 0o644)
+            os.fchown(script.fileno(), 0, pwd.getpwnam('hestiaweb').pw_gid)
+            os.fchmod(script.fileno(), 0o640)
 
         def record(kind, payload):
             return struct.pack('!BBHHBB', 1, kind, 1, len(payload), 0, 0) + payload
