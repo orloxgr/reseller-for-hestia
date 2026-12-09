@@ -25,7 +25,7 @@ class PanelFormBridgeTests(unittest.TestCase):
                     'api_permissions[]', 'credential_email', 'max_users',
                     'download', 'q', 'selected[]', 'selected_customers[]',
                     'selected_resources[]',
-                    'bulk_operation', 'sort', 'view', 'viewport'}
+                    'bulk_operation', 'sort', 'view', 'add', 'viewport'}
         self.assertEqual(form_names - forwarded - separate, set())
 
 
