@@ -1575,6 +1575,66 @@ class AuthorizationTests(unittest.TestCase):
         self.assertIn(('v-change-dns-record', 'clientone', 'site.example', '7', 'www',
                        'A', '192.0.2.2', '0', '', '600'), self.commands)
 
+    def test_dns_record_id_change_uses_owned_zone_and_free_id(self):
+        def runner(*args):
+            self.commands.append(args)
+            if args[0] == 'v-list-dns-domains':
+                return json.dumps({'site.example': {}})
+            if args[0] == 'v-list-dns-records':
+                return json.dumps({'7': {'RECORD': 'www'}, '8': {'RECORD': 'mail'}})
+            return ''
+
+        self.service.runner = runner
+        fields = dict(customer='clientone', kind='dns-records', domain='site.example',
+                      operation='id-change', record_id='7', new_record_id='9')
+        self.request('resellerone', 'resource-change', **fields)
+        self.assertIn(('v-change-dns-record-id', 'clientone', 'site.example', '7', '9'),
+                      self.commands)
+        before = len(self.commands)
+        for invalid in ('8', '0', '0009', '9;bad'):
+            with self.subTest(new_id=invalid), self.assertRaises(reseller.Refused):
+                self.request('resellerone', 'resource-change',
+                             **(fields | {'new_record_id': invalid}))
+        with self.assertRaises(reseller.Refused):
+            self.request('resellerone', 'resource-change',
+                         **(fields | {'customer': 'clienttwo'}))
+        self.assertFalse(any(command[0] == 'v-change-dns-record-id'
+                             for command in self.commands[before:]))
+        self.assertTrue(all(command[1] == 'clientone'
+                            for command in self.commands[before:] if len(command) > 1))
+
+    def test_certificate_reveal_requires_owned_domain_and_explicit_action(self):
+        certificate = {'CRT': '-----BEGIN CERTIFICATE-----\nfixture\n-----END CERTIFICATE-----',
+                       'KEY': '-----BEGIN PRIVATE KEY-----\nfixture\n-----END PRIVATE KEY-----',
+                       'CA': '', 'SUBJECT': 'site.example', 'ALIASES': '',
+                       'NOT_BEFORE': 'Jan 1 00:00:00 2026 GMT',
+                       'NOT_AFTER': 'Jan 1 00:00:00 2027 GMT',
+                       'SIGNATURE': 'ecdsa-with-SHA256', 'PUB_KEY': '256 bit',
+                       'ISSUER': 'Example CA'}
+
+        def runner(*args):
+            self.commands.append(args)
+            if args[0] == 'v-list-web-domains':
+                return json.dumps({'site.example': {'SSL': 'yes'}})
+            if args[0] == 'v-list-web-domain-ssl':
+                return json.dumps({'site.example': certificate})
+            return ''
+
+        self.service.runner = runner
+        with mock.patch.object(self.service, 'services', return_value={'web': True}), \
+             mock.patch.object(self.service, '_web_domain', return_value={'SSL': 'yes'}):
+            metadata = self.service._certificate_details('clientone', 'site.example', 'web')
+            self.assertNotIn('KEY', metadata)
+            self.assertNotIn('CRT', metadata)
+            result = self.request('resellerone', 'certificate-show', customer='clientone',
+                                  kind='web', domain='site.example')
+            self.assertEqual(result['certificate_secret']['pem']['KEY'], certificate['KEY'])
+            before = len(self.commands)
+            with self.assertRaises(reseller.Refused):
+                self.request('resellerone', 'certificate-show', customer='clienttwo',
+                             kind='web', domain='site.example')
+            self.assertEqual(len(self.commands), before)
+
     def test_dns_record_edit_and_mail_account_changes_require_membership(self):
         cluster = {'value': ''}
         dns_templates_allowed = {'value': 'yes'}
