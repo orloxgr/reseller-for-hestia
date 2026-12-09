@@ -3970,8 +3970,10 @@ class Service:
             elif operation in ('restore', 'restore-item', 'restore-selected', 'delete', 'fetch'):
                 backup, item = self._backup(username, request.get('backup'))
                 if operation == 'fetch':
+                    if 'google' in item.get('TYPE', '').split(','):
+                        raise Refused('Hestia 1.10.10 cannot fetch legacy Google backups.')
                     if not any(value in item.get('TYPE', '').split(',')
-                               for value in ('sftp', 'ftp', 'b2', 'rclone', 'google')):
+                               for value in ('sftp', 'ftp', 'b2', 'rclone')):
                         raise Refused('This backup has no supported remote copy.')
                     self.runner('v-schedule-user-backup-download', username, backup)
                 elif operation in ('restore', 'restore-item', 'restore-selected'):
@@ -4016,6 +4018,8 @@ class Service:
                                      if grouped['udir'] else 'no']
                         self.runner('v-schedule-user-restore', username, backup, *selected)
                 else:
+                    if 'google' in item.get('TYPE', '').split(','):
+                        raise Refused('Hestia 1.10.10 cannot delete legacy Google archives.')
                     self._confirm(request, backup)
                     self.runner('v-delete-user-backup', username, backup)
             else:
