@@ -12,7 +12,8 @@ import types
 import unittest
 
 
-sys.modules.setdefault('pwd', types.SimpleNamespace(getpwnam=lambda username: None))
+if os.name != 'posix':
+    sys.modules.setdefault('pwd', types.SimpleNamespace(getpwnam=lambda username: None))
 MODULE = Path(__file__).resolve().parents[1] / 'src/reseller.py'
 spec = importlib.util.spec_from_file_location('reseller_db_test', MODULE)
 reseller = importlib.util.module_from_spec(spec)

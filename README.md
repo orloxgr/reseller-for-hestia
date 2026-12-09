@@ -13,18 +13,17 @@ An independent reseller addon for [HestiaCP](https://hestiacp.com/). An administ
 - Manage customer WEB, DNS, MAIL, databases, cron jobs, backups, files and account settings. WEB domains can use a selected IP and optionally create their DNS zone and MAIL domain. WEB and MAIL domains can generate self-signed certificates. Customers can still sign in to their own Hestia accounts.
 - Optionally email credentials when creating a reseller, customer, MAIL, FTP or database account, or changing a MAIL or FTP password. The email is requested only after a successful operation and contains the password in plain text, as in Hestia's native forms.
 - Use Hestia's available Quick Install apps, database tools, backup providers and optional Restic snapshots where configured by the administrator.
-- Upload and download files, browse and edit text files, search, preview images, stream selected items as a ZIP, and run ZIP and selected-file copy, move or delete jobs. A Web Terminal is available when Hestia enables it and the customer has an allowed shell.
-- Select up to one full Files page (200 files or folders) for ZIP and file jobs.
+- Open Hestia's native FileGator for an owned customer, with customer-specific SFTP access and a separate temporary directory. File browsing, uploads, downloads, editing, search, ZIP operations and deletion use the installed FileGator. A Web Terminal is available when Hestia enables it and the customer has an allowed shell.
 - Restore a full backup or selected components through Hestia's native backup queue. The panel reports when a task is scheduled; completion must be checked after the queue runs.
 
 The addon checks customer ownership and package policy on each privileged request. It installs its own panel route, assets and backend, without modifying Hestia core files or using a shared administrator API key.
 
 ## Install
 
-Requires a local HestiaCP installation, Python 3, Git and root access. Tested with HestiaCP 1.10.9 and 1.10.10. On a test server:
+Requires a local HestiaCP installation, Python 3, Git and root access. This candidate was tested with HestiaCP 1.10.10. On a test server:
 
 ```sh
-bash -o pipefail -c 'curl -fsSL https://raw.githubusercontent.com/orloxgr/reseller-for-hestia/v0.1.8/tools/bootstrap.sh | sudo sh -s -- install v0.1.8'
+bash -o pipefail -c 'curl -fsSL https://raw.githubusercontent.com/orloxgr/reseller-for-hestia/v0.1.9/tools/bootstrap.sh | sudo sh -s -- install v0.1.9'
 ```
 
 The installer checks out the specified release tag in a temporary directory, installs the addon, and removes that checkout. Review the script at the same URL before running it as root. Omitting the tag uses the latest development `main` branch. Upgrade and uninstall refuse changed addon-managed files; releases carry an inventory of their code files so unrelated content is not overwritten or removed.
@@ -36,8 +35,10 @@ Sign in to Hestia as an administrator, open **Reseller**, create a reseller and 
 ## Upgrade
 
 ```sh
-bash -o pipefail -c 'curl -fsSL https://raw.githubusercontent.com/orloxgr/reseller-for-hestia/v0.1.8/tools/bootstrap.sh | sudo sh -s -- upgrade v0.1.8'
+bash -o pipefail -c 'curl -fsSL https://raw.githubusercontent.com/orloxgr/reseller-for-hestia/v0.1.9/tools/bootstrap.sh | sudo sh -s -- upgrade v0.1.9'
 ```
+
+When upgrading from the old Files screen, the installer checks for active file jobs and cleans interrupted staging with the previous release before switching. After a successful switch, it removes that release and its custom file worker.
 
 ## Uninstall
 
@@ -45,11 +46,11 @@ bash -o pipefail -c 'curl -fsSL https://raw.githubusercontent.com/orloxgr/resell
 sudo python3 /opt/reseller-for-hestia/tools/manage.py uninstall
 ```
 
-Uninstall removes the addon code, route, assets, menu entry, sudo rule and state. Native Hestia accounts and their content remain. It refuses unknown files in addon state. Finish active file or database jobs and close Web Terminal sessions first. Recover any interrupted WEB IP or DKIM selector change from the reseller dashboard before uninstalling.
+Uninstall removes the addon code, route, assets, menu entry, sudo rule, state and FileGator temporary storage. Native Hestia accounts and their content remain. It refuses unknown files in addon state. Finish any legacy file or database jobs and close Web Terminal sessions first. Recover any interrupted WEB IP or DKIM selector change from the reseller dashboard before uninstalling.
 
 ## Current limits
 
-- Recursive file deletion checks the tree before removal and refuses 128 or more nested levels. Concurrent filesystem changes can still interrupt a deletion after some entries have been removed.
+- The customer File Manager follows Hestia's administrator `FILE_MANAGER` setting and requires the installed FileGator and working local SFTP. On the tested FileGator 7.16.9 installation, an SSH server offering only an Ed25519 host key could not connect; adding a standard RSA host key resolved it.
 - Database SQL export requires private mount namespace support from `unshare` and `mount`.
 - Verify remote FTP backup uploads on hosts that confine Hestia's FTP client with AppArmor; Hestia can list a remote backup even when an upload fails.
 - WEB Let's Encrypt issuance passed through a temporary public ACME-only tunnel on an isolated Hestia lab. MAIL issuance and a direct public-DNS test remain. B2 and legacy Google backup providers also need real-provider tests.

@@ -1,0 +1,38 @@
+name: Linux release checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package-and-test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build source archive
+        run: python3 tools/build_release.py
+
+      - name: Test the archive on Linux
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(python3 -c 'import json; print(json.load(open("addon.json", encoding="utf-8"))["version"])')
+          archive="dist/reseller-for-hestia-${version}.tar.gz"
+          test -f "$archive"
+          mkdir -p "$RUNNER_TEMP/reseller-release"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/reseller-release"
+          if ! id hestiaweb >/dev/null 2>&1; then
+            sudo useradd --system --no-create-home --shell /usr/sbin/nologin hestiaweb
+          fi
+          cd "$RUNNER_TEMP/reseller-release/reseller-for-hestia-${version}"
+          sudo /usr/bin/python3 -m unittest discover -s tests -p 'test_*.py' -q

@@ -12,7 +12,8 @@ import unittest
 from unittest import mock
 
 
-sys.modules.setdefault('pwd', types.SimpleNamespace(getpwnam=lambda username: None))
+if os.name != 'posix':
+    sys.modules.setdefault('pwd', types.SimpleNamespace(getpwnam=lambda username: None))
 MODULE = Path(__file__).resolve().parents[1] / 'src/reseller.py'
 spec = importlib.util.spec_from_file_location('reseller', MODULE)
 reseller = importlib.util.module_from_spec(spec)

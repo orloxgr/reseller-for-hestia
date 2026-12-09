@@ -34,6 +34,8 @@ if os.name == 'posix':
 HESTIA = Path('/usr/local/hestia')
 STATE = Path('/var/lib/reseller-for-hestia')
 ACTIVE = Path('/opt/reseller-for-hestia')
+FILEGATOR_ROUTES = Path('/usr/local/hestia/web/plugins/reseller/fm')
+FILEGATOR_TMP = Path('/var/cache/reseller-for-hestia-fm')
 PMA_SSO = Path('/usr/share/phpmyadmin/hestia-sso.php')
 USER = re.compile(r'^[A-Za-z](?:[A-Za-z0-9_-]{0,28}[A-Za-z0-9])?$')
 PACKAGE = re.compile(r'^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,62}[A-Za-z0-9])?$')
@@ -365,9 +367,11 @@ class Service:
     def services(self):
         path = self.hestia / 'conf/hestia.conf'
         fields = dict(CONF_LINE.findall(path.read_text(encoding='utf-8'))) if path.is_file() else {}
-        return {name: fields.get(key) not in (None, '', 'no') for name, key in (
+        available = {name: fields.get(key) not in (None, '', 'no') for name, key in (
             ('web', 'WEB_SYSTEM'), ('proxy', 'PROXY_SYSTEM'), ('dns', 'DNS_SYSTEM'), ('mail', 'MAIL_SYSTEM'),
             ('db', 'DB_SYSTEM'), ('cron', 'CRON_SYSTEM'), ('backup', 'BACKUP_SYSTEM'))}
+        available['files'] = fields.get('FILE_MANAGER') == 'true'
+        return available
 
     @staticmethod
     def _domain_capacity(fields, kind):
@@ -407,6 +411,146 @@ class Service:
         if identity != row['identity']:
             raise Refused('Customer account identity changed.')
         return fields
+
+    def file_manager_access(self, actor, request, create_route=False):
+        username = identifier(request.get('customer'), USER, 'customer')
+        fields = self.customer(username, actor)
+        if not self.services()['files']:
+            raise Refused('Hestia File Manager is disabled.')
+        if fields.get('SUSPENDED') == 'yes':
+            raise Refused('Customer account is suspended.')
+        ownership = self.db.execute('SELECT identity FROM customers WHERE username=? AND reseller=?',
+                                    (username, actor)).fetchone()
+        if ownership is None:
+            raise Refused('Customer does not belong to this reseller.')
+        tmp_root = FILEGATOR_TMP
+        root_info = tmp_root.lstat()
+        marker = tmp_root / '.addon-owner'
+        marker_info = marker.lstat()
+        if (not stat.S_ISDIR(root_info.st_mode) or root_info.st_uid != 0 or
+                stat.S_IMODE(root_info.st_mode) != 0o711 or
+                not stat.S_ISREG(marker_info.st_mode) or marker_info.st_uid != 0 or
+                marker_info.st_nlink != 1 or
+                marker.read_text(encoding='utf-8') not in
+                ('reseller-for-hestia\n', 'reseller-for-hestia\nmanifest-v1\n')):
+            raise Refused('File manager temporary storage changed.')
+        identity = ownership['identity']
+        label = hashlib.sha256((actor + '\0' + username + '\0' + identity).encode()).hexdigest()
+        tmp_leaf = tmp_root / label
+        web_account = pwd.getpwnam('hestiaweb')
+        try:
+            tmp_leaf.mkdir(mode=0o700)
+            os.chown(tmp_leaf, web_account.pw_uid, web_account.pw_gid)
+            os.chmod(tmp_leaf, 0o700)
+        except FileExistsError:
+            pass
+        leaf_info = tmp_leaf.lstat()
+        if (not stat.S_ISDIR(leaf_info.st_mode) or leaf_info.st_uid != web_account.pw_uid or
+                stat.S_IMODE(leaf_info.st_mode) != 0o700):
+            raise Refused('File manager temporary storage changed.')
+        if create_route:
+            _, account, home_fd = self._file_context(actor, dict(customer=username))
+            try:
+                created_ssh = False
+                try:
+                    os.mkdir('.ssh', mode=0o700, dir_fd=home_fd)
+                    created_ssh = True
+                except FileExistsError:
+                    pass
+                if created_ssh:
+                    try:
+                        ssh_fd = os.open('.ssh', os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+                                         dir_fd=home_fd)
+                        try:
+                            os.fchown(ssh_fd, account.pw_uid, account.pw_gid)
+                            os.fchmod(ssh_fd, 0o700)
+                        finally:
+                            os.close(ssh_fd)
+                    except Exception:
+                        try:
+                            os.rmdir('.ssh', dir_fd=home_fd)
+                        except OSError:
+                            pass
+                        raise
+            finally:
+                os.close(home_fd)
+            root = FILEGATOR_ROUTES
+            panel_route = root.parent
+            if (panel_route.is_symlink() or not panel_route.is_dir() or
+                    (panel_route / '.addon-owner').read_text(encoding='utf-8') not in
+                    ('reseller-for-hestia\n', 'reseller-for-hestia\nmanifest-v1\n')):
+                raise Refused('Addon panel route changed.')
+            if root.is_symlink():
+                raise Refused('File manager route changed.')
+            root.mkdir(mode=0o755, exist_ok=True)
+            root_info = root.stat()
+            if not root.is_dir() or root_info.st_uid != 0 or root_info.st_mode & 0o022:
+                raise Refused('File manager route changed.')
+            route = root / username
+            if route.is_symlink():
+                raise Refused('Customer file manager route changed.')
+            route.mkdir(mode=0o755, exist_ok=True)
+            route_info = route.stat()
+            if not route.is_dir() or route_info.st_uid != 0 or route_info.st_mode & 0o022:
+                raise Refused('Customer file manager route changed.')
+            entry = route / 'index.php'
+            if not entry.is_symlink() and (entry.exists() or any(route.iterdir())):
+                raise Refused('Customer file manager route changed.')
+            if not entry.is_symlink():
+                entry.symlink_to('../../index.php')
+            if os.readlink(entry) != '../../index.php' or set(route.iterdir()) != {entry}:
+                raise Refused('Customer file manager route changed.')
+        return dict(customer=username, url='/plugins/reseller/fm/' + username + '/',
+                    tmp_path=str(tmp_leaf) + '/')
+
+    def _retire_file_manager_context(self, actor, username, identity, remove_route=False):
+        """Remove only the FileGator cache and route owned by this customer context."""
+        label = hashlib.sha256((actor + '\0' + username + '\0' + identity).encode()).hexdigest()
+        root = FILEGATOR_TMP
+        if root.exists() or root.is_symlink():
+            info = root.lstat()
+            marker = root / '.addon-owner'
+            if (not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or
+                    stat.S_IMODE(info.st_mode) != 0o711 or marker.is_symlink() or
+                    not marker.is_file() or marker.read_text(encoding='utf-8') not in
+                    ('reseller-for-hestia\n', 'reseller-for-hestia\nmanifest-v1\n')):
+                raise Refused('File manager temporary storage changed.')
+            leaf = root / label
+            if leaf.exists() or leaf.is_symlink():
+                web_uid = pwd.getpwnam('hestiaweb').pw_uid
+                info = leaf.lstat()
+                if (not stat.S_ISDIR(info.st_mode) or info.st_uid != web_uid or
+                        stat.S_IMODE(info.st_mode) != 0o700):
+                    raise Refused('Customer file manager storage changed.')
+                contents = list(leaf.iterdir())
+                for item in contents:
+                    info = item.lstat()
+                    if (not stat.S_ISREG(info.st_mode) or info.st_uid != web_uid or
+                            info.st_nlink != 1):
+                        raise Refused('Customer file manager storage changed.')
+                for item in contents:
+                    item.unlink()
+                leaf.rmdir()
+        if not remove_route:
+            return
+        routes = FILEGATOR_ROUTES
+        if not routes.exists() and not routes.is_symlink():
+            return
+        info = routes.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+            raise Refused('File manager route changed.')
+        route = routes / username
+        if route.exists() or route.is_symlink():
+            info = route.lstat()
+            entry = route / 'index.php'
+            if (not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022 or
+                    set(route.iterdir()) != {entry} or not entry.is_symlink() or
+                    os.readlink(entry) != '../../index.php'):
+                raise Refused('Customer file manager route changed.')
+            entry.unlink()
+            route.rmdir()
+        if not any(routes.iterdir()):
+            routes.rmdir()
 
     def _terminal_folder(self):
         folder = self.state / 'terminals'
@@ -881,6 +1025,7 @@ class Service:
             for job in self.db.execute('SELECT id FROM database_export_jobs WHERE customer=? AND reseller=?',
                                        (username, reseller)).fetchall():
                 self._database_export_cleanup(job['id'])
+            self._retire_file_manager_context(reseller, username, identity, remove_route=True)
             self.db.execute('DELETE FROM customers WHERE username=? AND reseller=?', (username, reseller))
             self.db.execute('DELETE FROM archive_jobs WHERE customer=? AND reseller=?', (username, reseller))
             self.db.execute('DELETE FROM database_export_jobs WHERE customer=? AND reseller=?',
@@ -898,9 +1043,6 @@ class Service:
         try:
             self.reseller(actor)
             self.customer(username, actor)
-            self._archive_reconcile()
-            if self._archive_busy(username):
-                raise Refused('Wait for the customer archive job before deleting the account.')
             self._database_export_reconcile()
             if self._database_export_busy(username):
                 raise Refused('Wait for the database export before deleting the account.')
@@ -2122,6 +2264,26 @@ class Service:
             raise Refused('Hestia application options are unavailable.')
         return data
 
+    def _quick_root_clean(self, actor, username, domain):
+        # Inspect the complete directory. The retired Files API listed only its
+        # first page, which could miss a file after entry 200.
+        _, _, directory_fd = self._file_context(actor, {'customer': username})
+        try:
+            for component in ('web', domain, 'public_html'):
+                next_fd = os.open(component, os.O_RDONLY | os.O_DIRECTORY |
+                                  os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=directory_fd)
+                os.close(directory_fd)
+                directory_fd = next_fd
+            with os.scandir(directory_fd) as entries:
+                for entry in entries:
+                    if (entry.name not in ('index.html', 'robots.txt') or
+                            not stat.S_ISREG(entry.stat(follow_symlinks=False).st_mode)):
+                        raise Refused('Web root contains files or links.')
+        except OSError as exc:
+            raise Refused('Web root is unavailable.') from exc
+        finally:
+            os.close(directory_fd)
+
     def _quick_install(self, actor, username, request):
         if not self.services()['web']:
             raise Refused('Web service is disabled.')
@@ -2133,11 +2295,7 @@ class Service:
         catalog = self._quick_fields(username, domain, app)
         if catalog.get('clean') is not True:
             raise Refused('Remove existing web files before installing an application.')
-        listing = self.files(actor, dict(action='fs-list', customer=username,
-                                         path=f'web/{domain}/public_html'))['entries']
-        if any(item.get('name') not in ('index.html', 'robots.txt') or
-               item.get('kind') != 'file' for item in listing):
-            raise Refused('Web root contains files or links.')
+        self._quick_root_clean(actor, username, domain)
         raw = request.get('app_options')
         if not isinstance(raw, str) or len(raw.encode('utf-8')) > 32768:
             raise Refused('Invalid application options.')
@@ -3531,469 +3689,6 @@ class Service:
             raise Refused('Customer account home changed.')
         return username, account, home_fd
 
-    def files(self, actor, request, upload_source_fd=None, archive_job_id=None):
-        action = request.get('action')
-        allowed = ('fs-list', 'fs-search', 'fs-read', 'fs-write', 'fs-create', 'fs-mkdir', 'fs-delete', 'fs-delete-tree', 'fs-chmod',
-                   'fs-upload', 'fs-move', 'fs-copy', 'fs-archive-create', 'fs-archive-extract',
-                   'fs-batch-preflight', *BATCH_ACTIONS)
-        if action not in allowed and not (action in ('fs-archive-cleanup', 'fs-batch-cleanup') and archive_job_id is not None):
-            raise Refused('Unknown file operation.')
-        if archive_job_id is not None:
-            identifier(archive_job_id, ARCHIVE_ID, 'archive job')
-            if action not in (*FILE_JOB_ACTIONS, 'fs-archive-cleanup', 'fs-batch-cleanup'):
-                raise Refused('Invalid archive worker action.')
-        username, account, home_fd = self._file_context(actor, request)
-        worker_request = {'home_fd': home_fd, 'action': action, 'path': request.get('path'),
-                          'paths': request.get('paths'),
-                          'batch_action': request.get('batch_action'),
-                          'content': request.get('content'), 'confirm': request.get('confirm'),
-                          'destination': request.get('destination'), 'mode': request.get('mode'),
-                          'page': request.get('page', 0), 'query': request.get('query')}
-        if archive_job_id is not None:
-            worker_request['job_id'] = archive_job_id
-            worker_request['archive_action'] = request.get('archive_action')
-        upload_fd = None
-        if action == 'fs-upload':
-            if upload_source_fd is not None:
-                upload_fd = os.dup(upload_source_fd)
-            else:
-                upload_path = request.get('upload_path')
-                if not isinstance(upload_path, str) or not re.fullmatch(r'/tmp/php[A-Za-z0-9]{6,64}', upload_path):
-                    os.close(home_fd)
-                    raise Refused('Invalid uploaded file.')
-                try:
-                    upload_fd = os.open(upload_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
-                    upload_info = os.fstat(upload_fd)
-                    if (not stat.S_ISREG(upload_info.st_mode) or upload_info.st_nlink != 1 or
-                        upload_info.st_uid != pwd.getpwnam('hestiaweb').pw_uid or
-                        upload_info.st_size > 1024 * 1024):
-                        raise Refused('Uploaded chunk is unavailable or too large.')
-                except Exception:
-                    if upload_fd is not None:
-                        os.close(upload_fd)
-                    os.close(home_fd)
-                    raise
-            worker_request['upload_fd'] = upload_fd
-
-        def drop_privileges():
-            os.initgroups(username, account.pw_gid)
-            os.setgid(account.pw_gid)
-            os.setuid(account.pw_uid)
-
-        if action.startswith('fs-archive-') or action in (*BATCH_ACTIONS, 'fs-batch-cleanup'):
-            worker_timeout = 600 if action in ('fs-archive-cleanup', 'fs-batch-cleanup') else 3600
-        elif action == 'fs-search':
-            worker_timeout = 120
-        elif action in ('fs-upload', 'fs-copy', 'fs-delete-tree'):
-            worker_timeout = 600
-        else:
-            worker_timeout = 30
-        try:
-            command = ['/usr/bin/python3', '-I', str(Path(__file__).with_name('fs_worker.py'))]
-            if archive_job_id is not None:
-                command.extend(['--job', archive_job_id])
-            passed = [home_fd]
-            if upload_fd is not None:
-                passed.append(upload_fd)
-            if self.runtime_lock_fd is not None:
-                passed.append(self.runtime_lock_fd)
-            result = subprocess.run(command,
-                                    input=json.dumps(worker_request), text=True, capture_output=True,
-                                    timeout=worker_timeout,
-                                    check=False, preexec_fn=drop_privileges,
-                                    pass_fds=tuple(passed), cwd='/')
-        finally:
-            os.close(home_fd)
-            if upload_fd is not None:
-                os.close(upload_fd)
-        try:
-            data = json.loads(result.stdout)
-        except ValueError as exc:
-            raise Refused('File service did not return valid data.') from exc
-        if not isinstance(data, dict) or type(data.get('ok')) is not bool:
-            raise Refused('File service returned an unexpected response.')
-        if not data['ok']:
-            raise Refused(str(data.get('error', 'File operation failed.')))
-        return {key: value for key, value in data.items() if key != 'ok'}
-
-    def _archive_alive(self, row):
-        pid = row['pid']
-        if type(pid) is not int or pid < 2:
-            return False
-        try:
-            command = Path(f'/proc/{pid}/cmdline').read_bytes()
-        except OSError:
-            return False
-        return b'--archive-job\x00' + row['id'].encode('ascii') + b'\x00' in command
-
-    def _archive_worker_alive(self, row):
-        try:
-            expected_uid = int(row['identity'].split(':', 1)[0])
-        except (ValueError, KeyError):
-            return False
-        needle = b'fs_worker.py\x00--job\x00' + row['id'].encode('ascii') + b'\x00'
-        for path in Path('/proc').iterdir():
-            if not path.name.isdecimal():
-                continue
-            try:
-                if path.stat().st_uid == expected_uid and needle in (path / 'cmdline').read_bytes():
-                    return True
-            except OSError:
-                continue
-        return False
-
-    def _archive_cleanup(self, row):
-        if row['action'] in BATCH_ACTIONS and row['action'] != 'fs-batch-copy':
-            return dict(cleaned=False)
-        current = self.db.execute('SELECT identity,reseller FROM customers WHERE username=?',
-                                  (row['customer'],)).fetchone()
-        if current is None or current['identity'] != row['identity']:
-            raise Refused('Archive staging needs administrator review after account change.')
-        if row['action'] == 'fs-batch-copy':
-            return self.files(current['reseller'], dict(action='fs-batch-cleanup',
-                                                    customer=row['customer'],
-                                                    destination=row['destination']),
-                              archive_job_id=row['id'])
-        return self.files(current['reseller'], dict(action='fs-archive-cleanup',
-                                                customer=row['customer'],
-                                                destination=row['destination'],
-                                                archive_action=row['action']),
-                          archive_job_id=row['id'])
-
-    def _archive_reconcile(self):
-        now = int(time.time())
-        rows = self.db.execute("SELECT * FROM archive_jobs WHERE status IN ('queued','running')").fetchall()
-        for row in rows:
-            missing = (row['status'] == 'queued' and now - row['created_at'] > 30) or (
-                row['status'] == 'running' and not self._archive_alive(row))
-            if missing:
-                if self._archive_worker_alive(row):
-                    continue
-                message = ('File job stopped; completed items may remain.'
-                           if row['action'] in BATCH_ACTIONS else 'Archive worker stopped.')
-                if row['status'] == 'running':
-                    try:
-                        self._archive_cleanup(row)
-                    except (Refused, OSError, subprocess.TimeoutExpired):
-                        message = 'File job stopped; staging needs administrator review.'
-                self.db.execute("UPDATE archive_jobs SET status='failed', message=?, updated_at=? WHERE id=? AND status=?",
-                                (message, now, row['id'], row['status']))
-
-    def _archive_busy(self, customer):
-        return self.db.execute("SELECT 1 FROM archive_jobs WHERE customer=? AND status IN ('queued','running') LIMIT 1",
-                               (customer,)).fetchone() is not None
-
-    def archive_start(self, actor, request):
-        action = request.get('action')
-        if action not in FILE_JOB_ACTIONS:
-            raise Refused('Unknown file job operation.')
-        customer = identifier(request.get('customer'), USER, 'customer')
-        paths = request.get('paths')
-        if paths is not None:
-            if action not in ('fs-archive-create', *BATCH_ACTIONS) or not isinstance(paths, list) or not 1 <= len(paths) <= MAX_SELECTED_FILES:
-                raise Refused(f'Select between 1 and {MAX_SELECTED_FILES} files or folders.')
-            paths = [file_path(value) for value in paths]
-            if len(set(paths)) != len(paths) or len({value.rpartition('/')[0] for value in paths}) != 1:
-                raise Refused('Choose distinct items from one folder.')
-            if len(json.dumps(paths).encode('utf-8')) > 48000:
-                raise Refused('Selected file paths are too long.')
-            path = paths[0]
-        else:
-            if action in BATCH_ACTIONS:
-                raise Refused('Select files or folders for this job.')
-            path = file_path(request.get('path'))
-        if action in BATCH_ACTIONS:
-            if action == 'fs-batch-delete':
-                if request.get('confirm') != 'DELETE SELECTED':
-                    raise Refused('Batch deletion confirmation does not match.')
-                destination = ''
-            else:
-                target_folder = request.get('target_folder')
-                if not isinstance(target_folder, str):
-                    raise Refused('Choose a destination folder.')
-                destination = file_path(target_folder) if target_folder else ''
-            self.files(actor, dict(action='fs-batch-preflight', customer=customer,
-                                   paths=paths, destination=destination, batch_action=action))
-        else:
-            destination = file_path(request.get('destination'))
-        _, _, home_fd = self._file_context(actor, request)
-        os.close(home_fd)
-        identity = self.db.execute('SELECT identity FROM customers WHERE username=? AND reseller=?',
-                                   (customer, actor)).fetchone()['identity']
-        job_id = secrets.token_hex(16)
-        now = int(time.time())
-        self.db.execute('BEGIN IMMEDIATE')
-        try:
-            self._archive_reconcile()
-            self.db.execute("DELETE FROM archive_jobs WHERE status IN ('done','failed') AND updated_at<?",
-                            (now - 86400,))
-            if self._archive_busy(customer):
-                raise Refused('This customer already has an archive job in progress.')
-            active = self.db.execute("SELECT COUNT(*) FROM archive_jobs WHERE status IN ('queued','running')").fetchone()[0]
-            if active >= 4:
-                raise Refused('Archive workers are busy. Try again shortly.')
-            self.db.execute('INSERT INTO archive_jobs '
-                            '(id,reseller,customer,identity,action,path,destination,status,message,pid,created_at,updated_at,paths_json) '
-                            'VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)',
-                            (job_id, actor, customer, identity, action, path, destination,
-                             'queued', '', None, now, now, json.dumps(paths) if paths is not None else None))
-            self.db.execute('COMMIT')
-        except Exception:
-            self.db.execute('ROLLBACK')
-            raise
-        process = None
-        try:
-            process = subprocess.Popen(['/usr/bin/python3', '-I', str(ACTIVE / 'src/reseller.py'),
-                                        '--archive-job', job_id], stdin=subprocess.DEVNULL,
-                                       stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                       start_new_session=True, close_fds=True, cwd='/')
-            ready, _, _ = select.select([process.stdout], [], [], 10)
-            if not ready or process.stdout.readline() != b'READY\n':
-                raise Refused('Archive worker did not start.')
-            process.stdout.close()
-        except Exception as exc:
-            if process is not None:
-                process.terminate()
-                try:
-                    process.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    process.wait(timeout=5)
-            self.db.execute("UPDATE archive_jobs SET status='failed', message='Archive worker did not start.', updated_at=? WHERE id=?",
-                            (int(time.time()), job_id))
-            raise Refused('Archive worker did not start.') from exc
-        return dict(job_id=job_id, status='running')
-
-    def archive_jobs(self, actor, request):
-        customer = identifier(request.get('customer'), USER, 'customer')
-        self.customer(customer, actor)
-        identity = self.db.execute('SELECT identity FROM customers WHERE username=? AND reseller=?',
-                                   (customer, actor)).fetchone()['identity']
-        self._archive_reconcile()
-        rows = self.db.execute('SELECT id,action,path,destination,status,message,created_at,updated_at '
-                               'FROM archive_jobs WHERE reseller=? AND customer=? AND identity=? '
-                               'ORDER BY created_at DESC LIMIT 10', (actor, customer, identity)).fetchall()
-        return dict(customer=customer, jobs=[dict(row) for row in rows])
-
-    def run_archive_job(self, job_id):
-        job_id = identifier(job_id, ARCHIVE_ID, 'archive job')
-        self.db.execute('BEGIN IMMEDIATE')
-        try:
-            row = self.db.execute('SELECT * FROM archive_jobs WHERE id=? AND status=?',
-                                  (job_id, 'queued')).fetchone()
-            if row is None:
-                raise Refused('Archive job is unavailable.')
-            self.db.execute("UPDATE archive_jobs SET status='running', pid=?, updated_at=? WHERE id=?",
-                            (os.getpid(), int(time.time()), job_id))
-            self.db.execute('COMMIT')
-        except Exception:
-            self.db.execute('ROLLBACK')
-            raise
-        os.write(1, b'READY\n')
-        output = os.open('/dev/null', os.O_WRONLY)
-        try:
-            os.dup2(output, 1)
-        finally:
-            os.close(output)
-        status = 'done'
-        message = ''
-        try:
-            role, _ = self.actor(row['reseller'])
-            if role != 'reseller':
-                raise Refused('Reseller access changed.')
-            self.customer(row['customer'], row['reseller'])
-            identity = self.db.execute('SELECT identity FROM customers WHERE username=? AND reseller=?',
-                                       (row['customer'], row['reseller'])).fetchone()['identity']
-            if identity != row['identity']:
-                raise Refused('Customer access changed.')
-            completed = self.files(row['reseller'], dict(action=row['action'], customer=row['customer'],
-                                             path=row['path'], destination=row['destination'],
-                                             paths=json.loads(row['paths_json']) if row['paths_json'] is not None else None,
-                                             confirm='DELETE SELECTED' if row['action'] == 'fs-batch-delete' else None),
-                       archive_job_id=job_id)
-            if row['action'] in BATCH_ACTIONS:
-                message = f"{completed['completed']} items processed."
-        except Refused as exc:
-            status, message = 'failed', str(exc)
-        except (OSError, ValueError, TypeError, subprocess.TimeoutExpired, sqlite3.Error):
-            status, message = 'failed', 'Archive operation failed.'
-        if status == 'failed':
-            try:
-                self._archive_cleanup(row)
-            except (Refused, OSError, subprocess.TimeoutExpired):
-                message += ' Staging needs administrator review.'
-        self.db.execute('UPDATE archive_jobs SET status=?, message=?, updated_at=? WHERE id=? AND status=?',
-                        (status, message, int(time.time()), job_id, 'running'))
-        return 0
-
-    def upload_chunk(self, actor, request):
-        upload_id = identifier(request.get('upload_id'), re.compile(r'^[a-f0-9]{32}$'), 'upload ID')
-        customer = identifier(request.get('customer'), USER, 'customer')
-        path = file_path(request.get('path'))
-        size = request.get('size')
-        offset = request.get('offset')
-        if type(size) is not int or not 1 <= size <= 4 * 1024 ** 3 or type(offset) is not int or offset < 0:
-            raise Refused('Invalid upload size or offset.')
-        self.customer(customer, actor)
-        identity = self.db.execute('SELECT identity FROM customers WHERE username=? AND reseller=?',
-                                   (customer, actor)).fetchone()['identity']
-        upload_path = request.get('upload_path')
-        if not isinstance(upload_path, str) or not re.fullmatch(r'/tmp/php[A-Za-z0-9]{6,64}', upload_path):
-            raise Refused('Invalid uploaded chunk.')
-        chunk_fd = os.open(upload_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
-        try:
-            info = os.fstat(chunk_fd)
-            if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or
-                info.st_uid != pwd.getpwnam('hestiaweb').pw_uid or
-                not 0 < info.st_size <= 1024 * 1024 or offset + info.st_size > size):
-                raise Refused('Uploaded chunk is unavailable or too large.')
-            folder = self.state / 'uploads'
-            if folder.is_symlink():
-                raise Refused('Invalid upload state directory.')
-            folder.mkdir(mode=0o700, exist_ok=True)
-            os.chmod(folder, 0o700)
-            stage_path = folder / upload_id
-            self.db.execute('BEGIN IMMEDIATE')
-            try:
-                stale = self.db.execute('SELECT id FROM uploads WHERE created_at<?',
-                                        (int(time.time()) - 3600,)).fetchall()
-                for row in stale:
-                    (folder / row['id']).unlink(missing_ok=True)
-                self.db.execute('DELETE FROM uploads WHERE created_at<?', (int(time.time()) - 3600,))
-                self.db.execute('COMMIT')
-            except Exception:
-                self.db.execute('ROLLBACK')
-                raise
-            self.db.execute('BEGIN IMMEDIATE')
-            new_upload = False
-            row = None
-            try:
-                row = self.db.execute('SELECT * FROM uploads WHERE id=?', (upload_id,)).fetchone()
-                if row is None:
-                    active = self.db.execute('SELECT COUNT(*), COALESCE(SUM(size),0) FROM uploads').fetchone()
-                    if offset != 0 or active[0] >= 8 or active[1] + size > 8 * 1024 ** 3:
-                        raise Refused('Upload slot unavailable.')
-                    stage_fd = os.open(stage_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-                    os.close(stage_fd)
-                    new_upload = True
-                    self.db.execute('INSERT INTO uploads VALUES (?,?,?,?,?,?,?,?)',
-                                    (upload_id, actor, customer, identity, request['path'], size, 0, int(time.time())))
-                    received = 0
-                else:
-                    if (row['reseller'], row['customer'], row['identity'], row['path'], row['size']) != (actor, customer, identity, request['path'], size):
-                        raise Refused('Upload ownership changed.')
-                    received = row['received']
-                if offset != received:
-                    raise Refused('Upload offset changed.')
-                available = os.statvfs(folder)
-                if available.f_bavail * available.f_frsize < info.st_size + 256 * 1024 ** 2:
-                    raise Refused('Insufficient temporary upload space.')
-                stage_fd = os.open(stage_path, os.O_WRONLY | os.O_NOFOLLOW)
-                try:
-                    stage_info = os.fstat(stage_fd)
-                    if (not stat.S_ISREG(stage_info.st_mode) or stage_info.st_uid != 0 or
-                        stage_info.st_nlink != 1 or stage_info.st_size != received):
-                        raise Refused('Upload state changed.')
-                    os.lseek(stage_fd, received, os.SEEK_SET)
-                    while True:
-                        block = os.read(chunk_fd, 1024 * 1024)
-                        if not block:
-                            break
-                        while block:
-                            block = block[os.write(stage_fd, block):]
-                    os.fsync(stage_fd)
-                finally:
-                    os.close(stage_fd)
-                received += info.st_size
-                self.db.execute('UPDATE uploads SET received=?, created_at=? WHERE id=?',
-                                (received, int(time.time()), upload_id))
-                if received == size:
-                    stage_fd = os.open(stage_path, os.O_RDONLY | os.O_NOFOLLOW)
-                    try:
-                        self.files(actor, {'action': 'fs-upload', 'customer': customer,
-                                           'path': request['path']}, upload_source_fd=stage_fd)
-                    finally:
-                        os.close(stage_fd)
-                        stage_path.unlink(missing_ok=True)
-                        self.db.execute('DELETE FROM uploads WHERE id=?', (upload_id,))
-                self.db.execute('COMMIT')
-                return dict(received=received, complete=received == size)
-            except Exception:
-                self.db.execute('ROLLBACK')
-                if new_upload:
-                    stage_path.unlink(missing_ok=True)
-                elif row is not None and stage_path.exists():
-                    repair_fd = os.open(stage_path, os.O_WRONLY | os.O_NOFOLLOW)
-                    try:
-                        repair = os.fstat(repair_fd)
-                        if stat.S_ISREG(repair.st_mode) and repair.st_uid == 0 and repair.st_nlink == 1:
-                            os.ftruncate(repair_fd, row['received'])
-                    finally:
-                        os.close(repair_fd)
-                elif row is not None:
-                    self.db.execute('DELETE FROM uploads WHERE id=?', (upload_id,))
-                raise
-        finally:
-            os.close(chunk_fd)
-
-    def download(self, request):
-        if not isinstance(request, dict) or request.get('action') != 'fs-download':
-            raise Refused('Invalid download request.')
-        actor = identifier(request.get('actor'), USER, 'actor')
-        role, _ = self.actor(actor)
-        if role != 'reseller':
-            raise Refused('Reseller access required.')
-        username, account, home_fd = self._file_context(actor, request)
-
-        def drop_privileges():
-            os.initgroups(username, account.pw_gid)
-            os.setgid(account.pw_gid)
-            os.setuid(account.pw_uid)
-
-        worker_request = dict(action='fs-download', path=request.get('path'),
-                              range=request.get('range'), preview=request.get('preview', False),
-                              home_fd=home_fd)
-        try:
-            passed = (home_fd,) if self.runtime_lock_fd is None else (home_fd, self.runtime_lock_fd)
-            result = subprocess.run(['/usr/bin/python3', '-I', str(Path(__file__).with_name('fs_worker.py')),
-                                     '--download'], input=json.dumps(worker_request), text=True,
-                                    stdout=sys.stdout.buffer, stderr=subprocess.DEVNULL, timeout=300,
-                                    check=False, preexec_fn=drop_privileges, pass_fds=passed, cwd='/')
-        finally:
-            os.close(home_fd)
-        return result.returncode
-
-    def selected_download(self, request):
-        if not isinstance(request, dict) or request.get('action') != 'fs-download-selected':
-            raise Refused('Invalid selected download request.')
-        actor = identifier(request.get('actor'), USER, 'actor')
-        role, _ = self.actor(actor)
-        if role != 'reseller':
-            raise Refused('Reseller access required.')
-        paths = request.get('paths')
-        if not isinstance(paths, list) or not 1 <= len(paths) <= MAX_SELECTED_FILES:
-            raise Refused(f'Select between 1 and {MAX_SELECTED_FILES} files or folders.')
-        paths = [file_path(path) for path in paths]
-        if len(json.dumps(paths).encode('utf-8')) > 48000:
-            raise Refused('Selected file paths are too long.')
-        username, account, home_fd = self._file_context(actor, request)
-
-        def drop_privileges():
-            os.initgroups(username, account.pw_gid)
-            os.setgid(account.pw_gid)
-            os.setuid(account.pw_uid)
-
-        worker_request = dict(action='fs-download-selected', paths=paths, home_fd=home_fd)
-        try:
-            passed = (home_fd,) if self.runtime_lock_fd is None else (home_fd, self.runtime_lock_fd)
-            result = subprocess.run(['/usr/bin/python3', '-I', str(Path(__file__).with_name('fs_worker.py')),
-                                     '--download-selected'], input=json.dumps(worker_request), text=True,
-                                    stdout=sys.stdout.buffer, stderr=subprocess.DEVNULL, timeout=3600,
-                                    check=False, preexec_fn=drop_privileges, pass_fds=passed, cwd='/')
-        finally:
-            os.close(home_fd)
-        return result.returncode
-
     def backup_download(self, request):
         if not isinstance(request, dict) or request.get('action') != 'backup-download':
             raise Refused('Invalid backup download request.')
@@ -4804,9 +4499,6 @@ class Service:
                     if source == destination:
                         raise Refused('Choose another reseller.')
                     fields = self.customer(username, source)
-                    self._archive_reconcile()
-                    if self._archive_busy(username):
-                        raise Refused('Wait for the customer archive job before transferring the account.')
                     self._database_export_reconcile()
                     if self._database_export_busy(username):
                         raise Refused('Wait for the database export before transferring the account.')
@@ -4831,6 +4523,9 @@ class Service:
                     for job in self.db.execute('SELECT id FROM database_export_jobs WHERE customer=? AND reseller=?',
                                                (username, source)).fetchall():
                         self._database_export_cleanup(job['id'])
+                    identity = self.db.execute('SELECT identity FROM customers WHERE username=? AND reseller=?',
+                                               (username, source)).fetchone()['identity']
+                    self._retire_file_manager_context(source, username, identity)
                     self.db.execute('DELETE FROM database_export_jobs WHERE customer=? AND reseller=?',
                                     (username, source))
                     self.db.execute('UPDATE customers SET reseller=? WHERE username=? AND reseller=?',
@@ -4856,6 +4551,8 @@ class Service:
                 raise
         if role != 'reseller':
             raise Refused('Reseller access required.')
+        if action in ('file-manager-open', 'file-manager-access'):
+            return self.file_manager_access(actor, request, action == 'file-manager-open')
         if action == 'create-customer':
             return self._create_customer(actor, request)
         if action == 'delete-customer':
@@ -4873,15 +4570,8 @@ class Service:
             return self.database_sso(actor, request)
         if action == 'database-exports':
             return self.database_exports(actor, request)
-        if action in ('fs-list', 'fs-search', 'fs-read', 'fs-write', 'fs-create', 'fs-mkdir', 'fs-delete', 'fs-delete-tree', 'fs-chmod',
-                      'fs-upload', 'fs-move', 'fs-copy'):
-            return self.files(actor, request)
-        if action in FILE_JOB_ACTIONS:
-            return self.archive_start(actor, request)
-        if action == 'fs-archive-jobs':
-            return self.archive_jobs(actor, request)
-        if action == 'fs-upload-chunk':
-            return self.upload_chunk(actor, request)
+        if action.startswith('fs-'):
+            raise Refused('The old Files API has been retired. Use Hestia File Manager.')
         if action in ('account-view', 'account-change'):
             return self.profile(actor, request)
         if action in ('api-list', 'api-create', 'api-show', 'api-delete'):
@@ -4973,12 +4663,6 @@ def main():
         print(json.dumps(dict(ok=False, error='Root execution required.')))
         return 1
     try:
-        if len(sys.argv) == 3 and sys.argv[1] == '--archive-job':
-            with runtime_lock() as lock_fd:
-                service = Service()
-                service.runtime_lock_fd = lock_fd
-                service.connect()
-                return service.run_archive_job(sys.argv[2])
         if len(sys.argv) == 3 and sys.argv[1] == '--database-export-job':
             with runtime_lock() as lock_fd:
                 service = Service()
@@ -4993,10 +4677,6 @@ def main():
             service = Service()
             service.runtime_lock_fd = lock_fd
             service.connect()
-            if sys.argv[1:] == ['--download']:
-                return service.download(request)
-            if sys.argv[1:] == ['--download-selected']:
-                return service.selected_download(request)
             if sys.argv[1:] == ['--backup-download']:
                 return service.backup_download(request)
             if sys.argv[1:] == ['--web-log-download']:

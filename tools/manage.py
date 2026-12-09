@@ -36,12 +36,13 @@ MENU = HESTIA / 'web/js/custom_scripts/reseller-for-hestia.js'
 COMMAND = HESTIA / 'bin/v-reseller-hestia'
 SUDOERS = Path('/etc/sudoers.d/reseller-for-hestia')
 STATE = Path('/var/lib/reseller-for-hestia')
+FILEGATOR_TMP = Path('/var/cache/reseller-for-hestia-fm')
 MARKER = '.addon-owner'
 RELEASE_MANIFEST = '.addon-manifest.json'
 RELEASE_MARKER_TEXT = ID + '\nmanifest-v1\n'
 LOCK_NAME = '.operation-lock'
-ASSETS = ('upload.js', 'archive-jobs.js', 'database-exports.js', 'terminal.js',
-          'native-tables.js')
+ASSETS = ('database-exports.js', 'terminal.js', 'native-tables.js')
+RETIRED_ASSETS = ('upload.js', 'archive-jobs.js')
 
 
 def owned_dir(path):
@@ -136,6 +137,51 @@ def check_file(path, prefix, expected=None):
         raise RuntimeError(f'Refusing unmanaged file: {path}')
 
 
+def check_file_manager_routes():
+    root = ROUTE / 'fm'
+    if not root.exists() and not root.is_symlink():
+        return
+    info = root.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+        raise RuntimeError(f'Refusing unexpected file manager route: {root}')
+    for customer in root.iterdir():
+        info = customer.lstat()
+        if (not re.fullmatch(r'[A-Za-z](?:[A-Za-z0-9_-]{0,28}[A-Za-z0-9])?', customer.name)
+                or not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022):
+            raise RuntimeError(f'Refusing unexpected file manager route: {customer}')
+        entry = customer / 'index.php'
+        if (set(customer.iterdir()) != {entry} or not entry.is_symlink() or
+                os.readlink(entry) != '../../index.php'):
+            raise RuntimeError(f'Refusing unexpected file manager route: {customer}')
+
+
+def check_file_manager_tmp():
+    root = FILEGATOR_TMP
+    if not root.exists() and not root.is_symlink():
+        return
+    if not owned_dir(root):
+        raise RuntimeError(f'Refusing unmanaged file manager storage: {root}')
+    info = root.lstat()
+    if info.st_uid != 0 or stat.S_IMODE(info.st_mode) != 0o711:
+        raise RuntimeError(f'Refusing changed file manager storage: {root}')
+    web_uid = None
+    for path in root.iterdir():
+        if path.name == MARKER:
+            continue
+        if web_uid is None:
+            web_uid = pwd.getpwnam('hestiaweb').pw_uid
+        info = path.lstat()
+        if (not re.fullmatch(r'[a-f0-9]{64}', path.name) or
+                not stat.S_ISDIR(info.st_mode) or info.st_uid != web_uid or
+                stat.S_IMODE(info.st_mode) != 0o700):
+            raise RuntimeError(f'Refusing unexpected file manager storage: {path}')
+        for item in path.iterdir():
+            info = item.lstat()
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != web_uid or
+                    info.st_nlink != 1):
+                raise RuntimeError(f'Refusing unexpected file manager storage: {item}')
+
+
 def check_targets():
     release = None
     if ACTIVE.exists() or ACTIVE.is_symlink():
@@ -148,6 +194,7 @@ def check_targets():
     for path in (RELEASES, ROUTE, STATE):
         if path.exists() and not owned_dir(path):
             raise RuntimeError(f'Refusing unmanaged directory: {path}')
+    check_file_manager_tmp()
     if RELEASES.exists():
         for candidate in RELEASES.iterdir():
             if candidate.name != MARKER and not owned_dir(candidate):
@@ -169,7 +216,17 @@ def check_targets():
                         (release / 'panel' / name).read_text(encoding='utf-8')
                         if release and path.exists() else None)
             check_file(path, '// Managed by ' + ID + '\n', expected)
-        unexpected = {item.name for item in ROUTE.iterdir()} - {MARKER, 'index.php', *ASSETS}
+        for name in RETIRED_ASSETS:
+            path = ROUTE / name
+            if path.exists() or path.is_symlink():
+                previous = release / 'panel' / name if release else None
+                if previous is None or not previous.is_file() or previous.is_symlink():
+                    raise RuntimeError(f'Refusing unexpected retired asset: {path}')
+                check_file(path, '// Managed by ' + ID + '\n',
+                           '// Managed by ' + ID + '\n' + previous.read_text(encoding='utf-8'))
+        check_file_manager_routes()
+        unexpected = {item.name for item in ROUTE.iterdir()} - {
+            MARKER, 'index.php', 'fm', *ASSETS, *RETIRED_ASSETS}
         if unexpected:
             raise RuntimeError(f'Refusing unexpected file in addon route: {ROUTE}')
 
@@ -179,7 +236,7 @@ def check_installation():
     check_targets()
     if not ACTIVE.is_symlink():
         raise RuntimeError('Reseller for Hestia is not installed.')
-    for path in (RELEASES, ROUTE, STATE):
+    for path in (RELEASES, ROUTE, STATE, FILEGATOR_TMP):
         if not owned_dir(path):
             raise RuntimeError(f'Missing addon directory: {path}')
     for path in (MENU, COMMAND, SUDOERS, ROUTE / 'index.php',
@@ -256,7 +313,10 @@ def check_rollback_targets(release, old, previous_assets):
         return
     if not owned_dir(ROUTE):
         raise RuntimeError(f'Refusing unmanaged directory: {ROUTE}')
-    unexpected = {item.name for item in ROUTE.iterdir()} - {MARKER, 'index.php', *ASSETS}
+    check_file_manager_routes()
+    check_file_manager_tmp()
+    unexpected = {item.name for item in ROUTE.iterdir()} - {
+        MARKER, 'index.php', 'fm', *ASSETS, *RETIRED_ASSETS}
     if unexpected:
         raise RuntimeError(f'Refusing unexpected file in addon route: {ROUTE}')
     routes = (route_text(release), route_text(old)) if old is not None else (route_text(release),)
@@ -267,6 +327,12 @@ def check_rollback_targets(release, old, previous_assets):
         previous = previous_assets[name]
         accepted = (current, previous) if previous is not None else (current,)
         check_file(ROUTE / name, '// Managed by ' + ID + '\n', accepted)
+    for name in RETIRED_ASSETS:
+        previous = previous_assets[name]
+        if previous is not None:
+            check_file(ROUTE / name, '// Managed by ' + ID + '\n', previous)
+        elif (ROUTE / name).exists() or (ROUTE / name).is_symlink():
+            raise RuntimeError(f'Refusing unexpected retired asset: {ROUTE / name}')
 
 
 def invalidate_panel_route():
@@ -374,6 +440,13 @@ def cleanup_archive_staging():
     database = STATE / 'state.sqlite3'
     if not ACTIVE.is_symlink() or not database.is_file() or database.is_symlink():
         return
+    connection = sqlite3.connect(f'file:{database}?mode=ro', uri=True)
+    try:
+        exists = connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='archive_jobs'").fetchone()
+        if not exists or not connection.execute('SELECT 1 FROM archive_jobs LIMIT 1').fetchone():
+            return
+    finally:
+        connection.close()
     spec = importlib.util.spec_from_file_location('reseller_cleanup', ACTIVE / 'src/reseller.py')
     module = importlib.util.module_from_spec(spec)
     bytecode_was_disabled = sys.dont_write_bytecode
@@ -385,10 +458,15 @@ def cleanup_archive_staging():
     service = module.Service(hestia=HESTIA, state=STATE)
     service.connect()
     try:
-        exists = service.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='archive_jobs'").fetchone()
-        if not exists:
+        rows = service.db.execute('SELECT * FROM archive_jobs').fetchall()
+        if not hasattr(service, '_archive_alive'):
+            # A release without the retired file worker cannot produce new file
+            # jobs. Its predecessor completed cleanup before activation.
+            for row in rows:
+                if row['status'] not in ('done', 'failed') or 'staging needs administrator review' in row['message'].lower():
+                    raise RuntimeError('Legacy file job needs administrator review.')
             return
-        for row in service.db.execute('SELECT * FROM archive_jobs').fetchall():
+        for row in rows:
             if service._archive_alive(row) or service._archive_worker_alive(row):
                 raise RuntimeError('Archive operation is still running.')
             if row['status'] in ('done', 'failed'):
@@ -446,11 +524,14 @@ def _install_locked():
         raise RuntimeError('Hestia custom script directory is unavailable.')
     mkdir_owned(RELEASES, 0o755)
     mkdir_owned(STATE, 0o700)
+    mkdir_owned(FILEGATOR_TMP, 0o711)
     old = ACTIVE.resolve() if ACTIVE.is_symlink() else None
+    # Run the old release's cleanup while its worker is still installed.
+    cleanup_archive_staging()
     previous_assets = {
         name: (ROUTE / name).read_text(encoding='utf-8')
         if ROUTE.exists() and (ROUTE / name).is_file() else None
-        for name in ASSETS
+        for name in (*ASSETS, *RETIRED_ASSETS)
     }
     release = RELEASES / ('release-' + secrets.token_hex(8))
     release.mkdir(mode=0o755)
@@ -493,9 +574,14 @@ def _install_locked():
             write(ROUTE / name,
                   '// Managed by ' + ID + '\n' + (release / 'panel' / name).read_text(encoding='utf-8'),
                   0o644)
+        for name in RETIRED_ASSETS:
+            path = ROUTE / name
+            previous = previous_assets[name]
+            if previous is not None:
+                check_file(path, '// Managed by ' + ID + '\n', previous)
+                path.unlink()
         write(COMMAND, command_text(), 0o755)
         write(MENU, (release / 'panel/menu.js').read_text(encoding='utf-8'), 0o644)
-        cleanup_archive_staging()
         cleanup_database_export_staging()
         temporary = SUDOERS.with_name('.' + SUDOERS.name + '.' + secrets.token_hex(5))
         try:
@@ -528,7 +614,7 @@ def _install_locked():
                 os.replace(restore, ACTIVE)
                 write(ROUTE / 'index.php', route_text(old), 0o644)
                 rollback_invalidation_needed = route_written
-                for name in ASSETS:
+                for name in (*ASSETS, *RETIRED_ASSETS):
                     previous = previous_assets[name]
                     if previous is not None:
                         write(ROUTE / name, previous, 0o644)
@@ -550,11 +636,19 @@ def _install_locked():
         else:
             shutil.rmtree(release, ignore_errors=True)
         raise
+    else:
+        # Keep the prior release available through rollback, then retire it
+        # after the new route and PHP-FPM cache have been validated.
+        if old is not None and old != ACTIVE.resolve():
+            try:
+                shutil.rmtree(old)
+            except OSError as exc:
+                print(f'Warning: prior addon release needs cleanup: {exc}', file=sys.stderr)
 
 
 def cleanup_failed_fresh_install():
     # Keep any unexpected state for review instead of deleting it.
-    if RELEASES.is_symlink() or STATE.is_symlink():
+    if RELEASES.is_symlink() or STATE.is_symlink() or FILEGATOR_TMP.is_symlink():
         return False
     if any(path.exists() or path.is_symlink()
            for path in (ACTIVE, ROUTE, MENU, COMMAND, SUDOERS)):
@@ -569,7 +663,10 @@ def cleanup_failed_fresh_install():
         if LOCK_NAME in entries:
             check_file(STATE / LOCK_NAME, '# Managed by ' + ID + '\n',
                        '# Managed by ' + ID + '\n')
-    for path in (RELEASES, STATE):
+    if FILEGATOR_TMP.exists() and (not owned_dir(FILEGATOR_TMP) or
+                                   {entry.name for entry in FILEGATOR_TMP.iterdir()} != {MARKER}):
+        return False
+    for path in (RELEASES, STATE, FILEGATOR_TMP):
         if path.exists():
             if path == STATE:
                 (path / LOCK_NAME).unlink(missing_ok=True)
@@ -582,7 +679,8 @@ def install():
     check_source()
     check_targets()
     fresh = not any(path.exists() or path.is_symlink()
-                    for path in (ACTIVE, RELEASES, ROUTE, MENU, COMMAND, SUDOERS, STATE))
+                    for path in (ACTIVE, RELEASES, ROUTE, MENU, COMMAND, SUDOERS, STATE,
+                                 FILEGATOR_TMP))
     try:
         mkdir_owned(STATE, 0o700)
         with operation_lock():
@@ -706,6 +804,8 @@ def _uninstall_locked():
         shutil.rmtree(RELEASES)
     if STATE.exists():
         shutil.rmtree(STATE)
+    if FILEGATOR_TMP.exists():
+        shutil.rmtree(FILEGATOR_TMP)
     print('Removed addon code, route, menu, sudo rule and state.')
     if accounts:
         print('Native Hestia accounts retained: ' + ', '.join(accounts))
