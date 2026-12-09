@@ -23,7 +23,7 @@ The addon checks customer ownership and package policy on each privileged reques
 Requires a local HestiaCP installation, Python 3, Git and root access. This candidate was tested with HestiaCP 1.10.10. On a test server:
 
 ```sh
-bash -o pipefail -c 'curl -fsSL https://raw.githubusercontent.com/orloxgr/reseller-for-hestia/v0.1.28/tools/bootstrap.sh | sudo sh -s -- install v0.1.28'
+bash -o pipefail -c 'curl -fsSL https://raw.githubusercontent.com/orloxgr/reseller-for-hestia/v0.1.29/tools/bootstrap.sh | sudo sh -s -- install v0.1.29'
 ```
 
 The installer checks out the specified release tag in a temporary directory, installs the addon, and removes that checkout. Review the script at the same URL before running it as root. Omitting the tag uses the latest development `main` branch. Upgrade and uninstall refuse changed addon-managed files; releases carry an inventory of their code files so unrelated content is not overwritten or removed.
@@ -35,7 +35,7 @@ Sign in to Hestia as an administrator, open **Reseller**, create a reseller and 
 ## Upgrade
 
 ```sh
-bash -o pipefail -c 'curl -fsSL https://raw.githubusercontent.com/orloxgr/reseller-for-hestia/v0.1.28/tools/bootstrap.sh | sudo sh -s -- upgrade v0.1.28'
+bash -o pipefail -c 'curl -fsSL https://raw.githubusercontent.com/orloxgr/reseller-for-hestia/v0.1.29/tools/bootstrap.sh | sudo sh -s -- upgrade v0.1.29'
 ```
 
 When upgrading from the old Files screen, the installer checks for active file jobs and cleans interrupted staging with the previous release before switching. After a successful switch, it removes that release and its custom file worker.
@@ -57,6 +57,7 @@ An active customer File Manager request temporarily blocks uninstall; retry afte
 - Database SQL export requires private mount namespace support from `unshare` and `mount`.
 - Customer transfer and deletion wait for native Hestia backup tasks and addon SQL exports to finish. Transfer changes reseller access to the addon; credentials and keys already known to the previous reseller remain valid until an administrator rotates them.
 - Active customer File Manager and Web Terminal requests also prevent transfer, deletion or suspension until those requests finish.
+- Active customer backup, SQL export and WEB log downloads prevent ownership transfer until the stream ends.
 - Verify remote FTP backup uploads on hosts that confine Hestia's FTP client with AppArmor; Hestia can list a remote backup even when an upload fails.
 - WEB Let's Encrypt issuance passed through a temporary public ACME-only tunnel on an isolated Hestia lab. MAIL issuance and a direct public-DNS test remain. B2 and legacy Google backup providers also need real-provider tests.
 - The addon refuses an individual WEB, DNS or MAIL domain deletion if Hestia's native deletion would match another domain name.
