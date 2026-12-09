@@ -93,53 +93,54 @@ $config['frontend_config']['logo'] = '/images/logo.svg';
 $config['frontend_config']['guest_redirection'] =
     '/plugins/reseller/?customer=' . rawurlencode($filegatorCustomer);
 $resellerReturnUrl = $config['frontend_config']['guest_redirection'];
-// Keep FileGator's native Exit link at the top right at every viewport width.
-// Its mobile burger can hide the link in an empty-looking dropdown.
+// FileGator's mobile menu can collapse into a burger with no visible Exit.
+// Render the return link through its supported view configuration, independently
+// of the Vue menu. Do not call FileGator's logout API: it ends the Hestia session.
 $viewConfig =& $config['services']['Filegator\\Services\\View\\ViewInterface']['config'];
 $viewConfig['add_to_head'] = (string) ($viewConfig['add_to_head'] ?? '') . '
 <style>
-nav.navbar { display: flex; align-items: center; }
 nav.navbar .navbar-burger { display: none !important; }
-nav.navbar .navbar-menu {
-    display: flex !important;
-    flex-grow: 1;
-    align-items: stretch;
-    padding: 0 !important;
-    background: transparent !important;
-    box-shadow: none !important;
+nav.navbar .navbar-item.logout { display: none !important; }
+nav.navbar .navbar-end { padding-right: 200px; }
+.reseller-file-manager-exit {
+    position: absolute;
+    top: 16px;
+    right: 20px;
+    z-index: 20;
+    padding: 8px 12px;
+    border-radius: 4px;
+    color: #fff;
+    background: #222;
+    font-size: 14px;
+    line-height: 20px;
+    white-space: nowrap;
+    text-decoration: none;
 }
-nav.navbar .navbar-end { display: flex !important; margin-left: auto; }
-nav.navbar .navbar-end .navbar-item { display: flex; align-items: center; white-space: nowrap; }
+.reseller-file-manager-exit:hover,
+.reseller-file-manager-exit:focus { color: #fff; background: #363636; }
 @media screen and (max-width: 600px) {
     nav.navbar .navbar-end .navbar-item.profile { display: none !important; }
+    .reseller-file-manager-exit { top: 10px; right: 10px; }
 }
 </style>';
-// FileGator's built-in Exit invokes its logout API before navigating. That
-// can leave the reseller on Hestia's login page, and the Vue link has no href.
-// Turn only this addon route's Exit into a direct, keyboard-accessible link.
 $viewConfig['add_to_body'] = (string) ($viewConfig['add_to_body'] ?? '') .
     '<script>
 (function () {
     "use strict";
     var destination = ' . json_encode($resellerReturnUrl,
         JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_THROW_ON_ERROR) . ';
-    function wireExit() {
-        var link = document.querySelector("nav.navbar .navbar-item.logout");
-        if (link && link.getAttribute("href") !== destination) {
-            link.setAttribute("href", destination);
-            link.setAttribute("aria-label", "Exit to Control Panel");
-        }
+    function showExit() {
+        var navbar = document.querySelector("nav.navbar");
+        if (!navbar || navbar.querySelector(".reseller-file-manager-exit")) return;
+        var link = document.createElement("a");
+        link.className = "reseller-file-manager-exit";
+        link.href = destination;
+        link.textContent = "Exit to Control Panel »";
+        link.setAttribute("aria-label", "Exit to Control Panel");
+        navbar.appendChild(link);
     }
-    document.addEventListener("click", function (event) {
-        var link = event.target.closest("nav.navbar .navbar-item.logout");
-        if (!link) return;
-        event.preventDefault();
-        event.stopImmediatePropagation();
-        window.location.assign(destination);
-    }, true);
-    var observer = new MutationObserver(wireExit);
-    observer.observe(document.body, { childList: true, subtree: true });
-    wireExit();
+    new MutationObserver(showExit).observe(document.body, { childList: true, subtree: true });
+    showExit();
 }());
 </script>';
 $config['services']['Filegator\\Services\\Auth\\AuthInterface'] = [
