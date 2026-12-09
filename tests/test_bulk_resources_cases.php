@@ -180,4 +180,23 @@ verify(strpos($markup, 'id="reseller-add-customer"') === false &&
        strpos($markup, 'aria-label="Suspend a.example.test for clienta"') === false,
        'Read-only session displayed mutation controls.');
 
+function humanize_usage_size($value, $precision) { return '0'; }
+function humanize_usage_measure($value) { return 'MB'; }
+$readOnly = false;
+$services = [];
+$allowed = ['default'];
+$state = ['customers' => []];
+for ($number = 0; $number < 21; $number++) {
+    $state['customers'][] = ['username' => 'client' . $number,
+                            'status' => 'active', 'package' => 'default'];
+}
+$_GET = [];
+ob_start();
+require __DIR__ . '/../panel/customer_list.php';
+$markup = ob_get_clean();
+verify(strpos($markup, 'id="reseller-select-all-customers"') === false &&
+       strpos($markup, 'Select up to 20 customer accounts at a time.') !== false &&
+       substr_count($markup, 'name="selected_customers[]"') === 21,
+       'Over-limit USER page offered an unusable Select all control.');
+
 echo "Bulk resource cases passed.\n";
