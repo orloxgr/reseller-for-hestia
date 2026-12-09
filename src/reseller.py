@@ -1978,12 +1978,12 @@ class Service:
         if not isinstance(item, dict):
             raise Refused('DNSSEC public key is unavailable.')
         fields = {}
-        for field in ('RECORD', 'DS', 'KEYTAG', 'FLAG', 'ALGORITHM'):
+        for field in ('RECORD', 'DS', 'KEY', 'KEYTAG', 'FLAG', 'ALGORITHM'):
             value = item.get(field)
             if not isinstance(value, str) or len(value) > 4096 or any(ord(char) < 32 for char in value):
                 raise Refused('DNSSEC public key is unavailable.')
             fields[field] = value
-        if not fields['RECORD'].strip() or not fields['DS'].strip() or any(
+        if not fields['RECORD'].strip() or not fields['DS'].strip() or not fields['KEY'].strip() or any(
                 not fields[field].isdigit() for field in ('KEYTAG', 'FLAG', 'ALGORITHM')):
             raise Refused('DNSSEC public key is unavailable.')
         return fields

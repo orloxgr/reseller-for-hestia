@@ -28,6 +28,7 @@ $key = $resources['dnssec_key']; ?>
 <p>Publish the DS record at your domain registrar. Some registrars ask for the DNSKEY record instead.</p>
 <p><strong>DS record</strong><br><code><?= $escape($key['DS'] ?? '') ?></code></p>
 <p><strong>DNSKEY record</strong><br><code><?= $escape($key['RECORD'] ?? '') ?></code></p>
+<p><strong>Public key</strong><br><code><?= $escape($key['KEY'] ?? '') ?></code></p>
 <div class="units-table" role="table"><div class="units-table-row" role="row"><div class="units-table-cell" role="columnheader">Key tag</div><div class="units-table-cell" role="cell"><?= $escape($key['KEYTAG'] ?? '') ?></div></div><div class="units-table-row" role="row"><div class="units-table-cell" role="columnheader">Flag</div><div class="units-table-cell" role="cell"><?= $escape($key['FLAG'] ?? '') ?></div></div><div class="units-table-row" role="row"><div class="units-table-cell" role="columnheader">Algorithm</div><div class="units-table-cell" role="cell"><?= $escape($key['ALGORITHM'] ?? '') ?></div></div></div>
 <?php elseif (($item['DNSSEC'] ?? '') === 'yes'): ?><p class="notice error"><?= $escape($resources['dnssec_key_error'] ?? 'DNSSEC public key is unavailable.') ?></p><?php endif; ?>
 <?php if (!empty($resources['dnssec_available'])): ?>
