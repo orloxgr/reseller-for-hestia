@@ -66,7 +66,7 @@ RESOURCE_FIELDS = {
     'dns': ('IP', 'RECORDS', 'SUSPENDED'),
     'dns-domain': ('IP', 'TPL', 'TTL', 'EXP', 'SOA', 'SERIAL', 'DNSSEC', 'RECORDS', 'SUSPENDED'),
     'dns-records': ('RECORD', 'TYPE', 'VALUE', 'PRIORITY', 'TTL', 'SUSPENDED'),
-    'mail': ('ACCOUNTS', 'SUSPENDED', 'U_DISK'),
+    'mail': ('ACCOUNTS', 'SUSPENDED', 'U_DISK', 'WEBMAIL'),
     'mail-domain': ('ANTIVIRUS', 'ANTISPAM', 'DKIM', 'DKIM_SELECTOR', 'CATCHALL',
                     'ACCOUNTS', 'RATE_LIMIT', 'REJECT', 'U_DISK', 'SSL', 'LETSENCRYPT',
                     'WEBMAIL', 'WEBMAIL_ALIAS', 'U_SMTP_RELAY', 'U_SMTP_RELAY_HOST',

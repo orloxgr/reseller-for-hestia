@@ -73,6 +73,12 @@ $addMode = ($_GET['add'] ?? '') === '1';
     } else {
         continue;
     }
+    $siteUrl = $view === 'web' ? reseller_for_hestia_site_url($name) : null;
+    $statsUrl = $view === 'web' ? reseller_for_hestia_stats_url(
+        $name, $item['STATS'] ?? '', $item['SSL'] ?? '') : null;
+    $webmailUrl = $view === 'mail' && ($item['SUSPENDED'] ?? '') !== 'yes'
+        ? reseller_for_hestia_webmail_url(
+            $name, $item['WEBMAIL'] ?? '', $_SESSION['WEBMAIL_ALIAS'] ?? '') : null;
 ?>
 <div class="units-table-row" role="row"><div class="units-table-cell" role="cell"><?= $escape($name) ?></div><div class="units-table-cell" role="cell">
 <?php if ($view === 'web'): ?>IP: <?= $escape($item['IP'] ?? '') ?> · PHP: <?= $escape($item['BACKEND'] ?? '') ?> · SSL: <?= $escape($item['SSL'] ?? '') ?><?php if (($item['U_DISK'] ?? '') !== ''): ?> · Disk: <?= $escape($item['U_DISK']) ?> MB<?php endif; ?><?php if (($item['U_BANDWIDTH'] ?? '') !== ''): ?> · Bandwidth: <?= $escape($item['U_BANDWIDTH']) ?> MB<?php endif; ?><br><a href="?customer=<?= rawurlencode($selectedCustomer) ?>&amp;view=web-domain&amp;domain=<?= rawurlencode($name) ?>">Manage domain</a><?php if (!$readOnly && !$selectedCustomerSuspended): ?> · <a href="<?= $url ?>&amp;site_download=<?= rawurlencode($name) ?>&amp;token=<?= rawurlencode($token) ?>">Download site ZIP</a><?php endif; ?>
@@ -83,6 +89,9 @@ $addMode = ($_GET['add'] ?? '') === '1';
 <?php elseif ($view === 'db'): ?><?= $escape($item['TYPE'] ?? '') ?> · Host: <?= $escape($item['HOST'] ?? '') ?> · Charset: <?= $escape($item['CHARSET'] ?? '') ?> · User: <?= $escape($item['DBUSER'] ?? '') ?><?php if (($item['U_DISK'] ?? '') !== ''): ?> · Disk: <?= $escape($item['U_DISK']) ?> MB<?php endif; ?>
 <?php elseif ($view === 'backup'): ?><?= $escape($item['TYPE'] ?? '') ?> · Size: <?= $escape($item['SIZE'] ?? '') ?> MB
 <?php endif; ?>
+<?php if ($siteUrl !== null): ?><br><a href="<?= $escape($siteUrl) ?>" target="_blank" rel="noopener noreferrer">Visit site</a><?php endif; ?>
+<?php if ($statsUrl !== null): ?> · <a href="<?= $escape($statsUrl) ?>" target="_blank" rel="noopener noreferrer">Statistics</a><?php endif; ?>
+<?php if ($webmailUrl !== null): ?> · <a href="<?= $escape($webmailUrl) ?>" target="_blank" rel="noopener noreferrer">Open Webmail</a><?php endif; ?>
 </div><div class="units-table-cell" role="cell">
 <?php if (in_array($view, ['web', 'dns', 'mail'], true)): ?>
 <form method="post" action="<?= $url ?>"><input type="hidden" name="token" value="<?= $escape($token) ?>"><input type="hidden" name="customer" value="<?= $escape($selectedCustomer) ?>"><input type="hidden" name="action" value="resource-change"><input type="hidden" name="kind" value="<?= $escape($view) ?>"><input type="hidden" name="domain" value="<?= $escape($name) ?>"><input type="hidden" name="operation" value="<?= ($item['SUSPENDED'] ?? '') === 'yes' ? 'unsuspend' : 'suspend' ?>"><button class="button" <?= $readOnly ? 'disabled' : '' ?>><?= ($item['SUSPENDED'] ?? '') === 'yes' ? 'Restore' : 'Suspend' ?></button></form>

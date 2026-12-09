@@ -20,6 +20,7 @@ $panel = new class implements ArrayAccess {
 require $root . '/web/inc/main.php';
 require __DIR__ . '/credential_email.php';
 require __DIR__ . '/csrf.php';
+require __DIR__ . '/external_links.php';
 require __DIR__ . '/bulk_resources.php';
 header('Cache-Control: no-store, private');
 header('X-Robots-Tag: noindex, nofollow');
