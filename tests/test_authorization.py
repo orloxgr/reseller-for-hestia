@@ -271,11 +271,15 @@ class AuthorizationTests(unittest.TestCase):
         for kind in ('web', 'dns', 'mail', 'db', 'backup'):
             with self.subTest(kind=kind), \
                  mock.patch.object(self.service, 'services', return_value={kind: True}), \
-                 mock.patch.object(self.service, '_resource', side_effect=native_resources):
+                 mock.patch.object(self.service, '_resource', side_effect=native_resources), \
+                 mock.patch.object(self.service, '_backup_folder', return_value='/backup'), \
+                 mock.patch.object(self.service, '_backup_cached', return_value=False):
                 result = self.request('resellerone', 'resource-list-all', kind=kind)
                 self.assertEqual((result['total'], result['rows'][0]['customer'],
                                   result['rows'][0]['name']),
                                  (1, 'clientone', kind + '-owned'))
+                if kind == 'backup':
+                    self.assertFalse(result['rows'][0]['item']['CACHED'])
         self.assertEqual(calls, [('clientone', kind)
                                  for kind in ('web', 'dns', 'mail', 'db', 'backup')])
 
@@ -2482,6 +2486,12 @@ class AuthorizationTests(unittest.TestCase):
         self.request('resellerone', 'resource-change', customer='clientone', kind='backup',
                      operation='restore', backup=backup, confirm=backup)
         self.assertIn(('v-schedule-user-restore', 'clientone', backup), self.commands)
+
+    @unittest.skipUnless(os.name == 'posix', 'POSIX backup directory flags required')
+    def test_uncached_remote_backup_tolerates_missing_local_backup_folder(self):
+        backup = 'clientone.2026-12-08_12-00-00.tar'
+        folder = Path(self.temporary.name) / 'not-yet-created'
+        self.assertFalse(self.service._backup_cached('clientone', backup, str(folder)))
 
     def test_google_backup_must_be_fetched_before_restore(self):
         backup = 'clientone.2026-12-08_12-00-00.tar'

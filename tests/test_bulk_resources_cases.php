@@ -187,6 +187,11 @@ verify(strpos($markup, 'id="reseller-select-all-resources"') === false &&
        'Over-limit aggregate page offered an unusable Select all control.');
 $view = 'backup';
 $aggregateResources['kind'] = 'backup';
+$aggregateResources['total'] = 1;
+$aggregateResources['rows'] = [[
+    'customer' => 'clienta', 'name' => 'clienta.2026-12-09_12-00-00.tar',
+    'item' => ['TYPE' => 'local', 'CACHED' => true, 'DATE' => '2026-12-09', 'SIZE' => '4'],
+]];
 ob_start();
 require __DIR__ . '/../panel/aggregate_resources.php';
 $markup = ob_get_clean();
@@ -194,12 +199,46 @@ verify(strpos($markup, 'id="reseller-bulk-resources"') === false,
        'Aggregate backup list exposed an unsupported bulk operation.');
 verify(strpos($markup, 'Schedule backup') !== false && strpos($markup, 'name="add"') !== false,
        'Aggregate backup list lacked a customer-scoped add route.');
-verify(strpos($markup, 'aria-label="Suspend a.example.test for clienta"') === false,
+verify(strpos($markup, 'aria-label="Suspend clienta.2026-12-09_12-00-00.tar for clienta"') === false,
        'Aggregate backup list exposed an unsupported suspend action.');
-verify(strpos($markup, 'aria-label="Delete a.example.test for clienta"') === false,
-       'Aggregate backup list exposed an unsupported delete action.');
+verify(strpos($markup, 'view=backup-detail&amp;backup=clienta.2026-12-09_12-00-00.tar') !== false &&
+       strpos($markup, 'aria-label="Download clienta.2026-12-09_12-00-00.tar for clienta"') !== false &&
+       strpos($markup, 'aria-label="Restore clienta.2026-12-09_12-00-00.tar for clienta"') !== false &&
+       strpos($markup, 'aria-label="Delete clienta.2026-12-09_12-00-00.tar for clienta"') !== false &&
+       strpos($markup, 'name="operation" value="fetch"') === false,
+       'Local backup row lacked scoped detail/download/restore/delete actions.');
+$aggregateResources['rows'][0]['item'] = ['TYPE' => 'b2', 'CACHED' => false];
+ob_start();
+require __DIR__ . '/../panel/aggregate_resources.php';
+$markup = ob_get_clean();
+verify(strpos($markup, 'name="operation" value="fetch"') !== false &&
+       strpos($markup, 'name="operation" value="restore"') !== false &&
+       strpos($markup, 'aria-label="Download clienta.2026-12-09_12-00-00.tar for clienta"') === false,
+       'Remote B2 backup row did not offer native fetch/restore workflow.');
+$aggregateResources['rows'][0]['item'] = ['TYPE' => 'google', 'CACHED' => false];
+ob_start();
+require __DIR__ . '/../panel/aggregate_resources.php';
+$markup = ob_get_clean();
+verify(strpos($markup, 'name="operation" value="fetch"') !== false &&
+       strpos($markup, 'name="operation" value="restore"') === false &&
+       strpos($markup, 'name="operation" value="delete"') !== false,
+       'Uncached Google backup row allowed restore or hid fetch/delete.');
+$aggregateResources['rows'][0]['item'] = ['TYPE' => 'local', 'CACHED' => true];
+$readOnly = true;
+ob_start();
+require __DIR__ . '/../panel/aggregate_resources.php';
+$markup = ob_get_clean();
+verify(strpos($markup, 'aria-label="Download clienta.2026-12-09_12-00-00.tar for clienta"') !== false &&
+       strpos($markup, 'name="operation" value="restore"') === false &&
+       strpos($markup, 'name="operation" value="delete"') === false,
+       'Read-only backup row displayed a mutation or hid its download.');
+$readOnly = false;
 $view = 'cron';
 $aggregateResources['kind'] = 'cron';
+$aggregateResources['rows'] = [[
+    'customer' => 'clienta', 'name' => 'a.example.test',
+    'item' => ['SUSPENDED' => 'no', 'IP' => '127.0.0.1'],
+]];
 ob_start();
 require __DIR__ . '/../panel/aggregate_resources.php';
 $markup = ob_get_clean();

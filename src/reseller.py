@@ -2372,8 +2372,11 @@ class Service:
         if (not backup.startswith(username + '.') or
                 not re.fullmatch(r'[A-Za-z0-9._-]{1,255}\.tar', backup)):
             return False
-        folder_fd = os.open(folder or self._backup_folder(), os.O_RDONLY | os.O_DIRECTORY |
-                            os.O_NOFOLLOW | os.O_CLOEXEC)
+        try:
+            folder_fd = os.open(folder or self._backup_folder(), os.O_RDONLY | os.O_DIRECTORY |
+                                os.O_NOFOLLOW | os.O_CLOEXEC)
+        except FileNotFoundError:
+            return False
         try:
             try:
                 info = os.stat(backup, dir_fd=folder_fd, follow_symlinks=False)
@@ -2732,6 +2735,10 @@ class Service:
                 if offset <= total < offset + page_size:
                     rows.append(dict(customer=username, name=name, item=item))
                 total += 1
+        if kind == 'backup' and rows:
+            folder = self._backup_folder()
+            for row in rows:
+                row['item']['CACHED'] = self._backup_cached(row['customer'], row['name'], folder)
         return dict(kind=kind, rows=rows, page=page, page_size=page_size,
                     total=total, unavailable_customers=unavailable)
 
