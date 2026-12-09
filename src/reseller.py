@@ -3964,7 +3964,8 @@ class Service:
         """Keep ownership unchanged until a customer download finishes."""
         downloads = {'--backup-download': self.backup_download,
                      '--database-download': self.database_download,
-                     '--web-log-download': self.web_log_download}
+                     '--web-log-download': self.web_log_download,
+                     '--site-download': self.site_download}
         if mode not in downloads or not isinstance(request, dict):
             raise Refused('Invalid download request.')
         actor = identifier(request.get('actor'), USER, 'actor')
@@ -4013,6 +4014,69 @@ class Service:
                 sys.stdout.buffer.flush()
             finally:
                 os.close(file_fd)
+        finally:
+            os.close(folder_fd)
+        return 0
+
+    def site_download(self, request):
+        if not isinstance(request, dict) or request.get('action') != 'site-download':
+            raise Refused('Invalid site download request.')
+        actor = identifier(request.get('actor'), USER, 'actor')
+        role, _ = self.actor(actor)
+        if role != 'reseller':
+            raise Refused('Reseller access required.')
+        username = identifier(request.get('customer'), USER, 'customer')
+        self.customer(username, actor)
+        domain = self._domain(request.get('domain'))
+        self._web_domain(username, domain)
+        if request.get('range') is not None:
+            raise Refused('Site downloads do not support byte ranges.')
+        output = self.runner('v-dump-site', username, domain, 'full').splitlines()
+        if len(output) != 2:
+            raise Refused('Hestia site archive metadata is invalid.')
+        filename, native_path = output
+        if not re.fullmatch(re.escape(username + '_' + domain + '_') +
+                            r'[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{2}-[0-9]{2}-[0-9]{2}\.zip',
+                            filename):
+            raise Refused('Hestia site archive name is invalid.')
+        folder = self._backup_folder()
+        if native_path != str(Path(folder) / filename):
+            raise Refused('Hestia site archive location is invalid.')
+        self.customer(username, actor)
+        self._web_domain(username, domain)
+        folder_fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        try:
+            file_fd = os.open(filename, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC,
+                              dir_fd=folder_fd)
+            archive_info = None
+            try:
+                info = os.fstat(file_fd)
+                if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_nlink != 1:
+                    raise Refused('Hestia site archive is unavailable.')
+                archive_info = info
+                offset, length = 0, info.st_size
+                sys.stdout.buffer.write(json.dumps(dict(ok=True, size=length, offset=offset,
+                                                        total_size=info.st_size,
+                                                        filename=filename)).encode('utf-8') + b'\n')
+                sys.stdout.buffer.flush()
+                os.lseek(file_fd, offset, os.SEEK_SET)
+                remaining = length
+                while remaining:
+                    block = os.read(file_fd, min(1024 * 1024, remaining))
+                    if not block:
+                        raise Refused('Hestia site archive changed during download.')
+                    sys.stdout.buffer.write(block)
+                    remaining -= len(block)
+                sys.stdout.buffer.flush()
+            finally:
+                os.close(file_fd)
+                if archive_info is not None:
+                    try:
+                        current = os.stat(filename, dir_fd=folder_fd, follow_symlinks=False)
+                        if (current.st_dev, current.st_ino) == (archive_info.st_dev, archive_info.st_ino):
+                            os.unlink(filename, dir_fd=folder_fd)
+                    except OSError:
+                        pass  # Hestia also schedules native archive cleanup.
         finally:
             os.close(folder_fd)
         return 0
@@ -5016,7 +5080,7 @@ def main():
             service.runtime_lock_fd = lock_fd
             service.connect()
             if sys.argv[1:] in (['--backup-download'], ['--web-log-download'],
-                                ['--database-download']):
+                                ['--database-download'], ['--site-download']):
                 return service.stream_download(request, sys.argv[1])
             if sys.argv[1:]:
                 raise Refused('Unsupported command mode.')

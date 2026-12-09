@@ -66,6 +66,9 @@ $addLabel = $addLabels[$view] ?? 'Add resource';
 <div class="units-table-cell" role="cell"><?= $escape(implode(' · ', $parts)) ?></div>
 <div class="units-table-cell" role="cell"><ul class="units-table-row-actions">
 <li class="units-table-row-action"><a class="units-table-row-action-link" href="<?= $detailUrl ?>" title="Manage <?= $escape($name) ?>" aria-label="Manage <?= $escape($name) ?> for <?= $escape($customerName) ?>"><i class="fas fa-pen-to-square icon-blue" aria-hidden="true"></i><span class="u-hide-desktop">Manage</span></a></li>
+<?php if (!$readOnly && $view === 'web'): ?>
+<li class="units-table-row-action"><a class="units-table-row-action-link" href="?customer=<?= rawurlencode($customerName) ?>&amp;view=web&amp;site_download=<?= rawurlencode($name) ?>&amp;token=<?= rawurlencode($token) ?>" title="Download site ZIP for <?= $escape($name) ?>" aria-label="Download site ZIP for <?= $escape($name) ?>, customer <?= $escape($customerName) ?>"><i class="fas fa-download icon-blue" aria-hidden="true"></i><span class="u-hide-desktop">Download site</span></a></li>
+<?php endif; ?>
 <?php if (!$readOnly && $view !== 'backup'): ?>
 <li class="units-table-row-action"><form method="post" action="?view=<?= rawurlencode($view) ?>&amp;page=<?= $escape($page) ?><?= $pageQuery ?>">
 <input type="hidden" name="token" value="<?= $escape($token) ?>">
