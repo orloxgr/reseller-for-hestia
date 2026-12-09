@@ -15,7 +15,10 @@ $total = (int) ($aggregateResources['total'] ?? 0);
 $aggregateQuery = is_string($_GET['q'] ?? null) ? $_GET['q'] : '';
 $pageQuery = $aggregateQuery !== '' ? '&amp;q=' . rawurlencode($aggregateQuery) : '';
 $bulkAvailable = !$readOnly && !empty($aggregateResources['rows']) &&
-    in_array($view, ['web', 'dns', 'mail', 'db', 'cron', 'backup'], true);
+    in_array($view, ['web', 'dns', 'mail', 'db', 'cron', 'backup'], true) &&
+    ($view !== 'backup' || array_filter($aggregateResources['rows'], static fn($row): bool =>
+        is_array($row) && is_array($row['item'] ?? null) &&
+        !in_array('google', explode(',', (string) ($row['item']['TYPE'] ?? '')), true)));
 $selectAllAvailable = $bulkAvailable && count($aggregateResources['rows']) <= 20;
 $addCustomers = array_values(array_filter($state['customers'] ?? [], static fn($row): bool =>
     is_array($row) && ($row['status'] ?? '') === 'active' && empty($row['suspended']) &&
@@ -68,13 +71,15 @@ $addLabel = $addLabels[$view] ?? 'Add resource';
         $name, $item['WEBMAIL'] ?? '', $_SESSION['WEBMAIL_ALIAS'] ?? '') : null;
     $backupCached = $view === 'backup' && !empty($item['CACHED']);
     $backupTypes = $view === 'backup' ? explode(',', (string) ($item['TYPE'] ?? '')) : [];
-    $backupRemote = count(array_intersect($backupTypes, ['sftp', 'ftp', 'b2', 'rclone', 'google'])) > 0;
-    $backupNeedsFetch = in_array('google', $backupTypes, true) && !$backupCached;
+    $backupLegacyGoogle = in_array('google', $backupTypes, true);
+    $backupRemote = !$backupLegacyGoogle && count(array_intersect($backupTypes, ['sftp', 'ftp', 'b2', 'rclone'])) > 0;
+    $backupNeedsFetch = $backupLegacyGoogle && !$backupCached;
+    if ($backupLegacyGoogle) $parts[] = 'Legacy Google archive: administrator action required';
     $actionUrl = '?view=' . rawurlencode($view) . '&amp;page=' . $escape($page) . $pageQuery;
 ?>
 <div class="units-table-row <?= $suspended ? 'disabled' : '' ?>" role="row">
 <?php if ($bulkAvailable): ?>
-<div class="units-table-cell reseller-bulk-select" role="cell"><input type="checkbox" form="reseller-bulk-resources" name="selected_resources[]" value="<?= $escape(json_encode(['customer' => $customerName, 'name' => $name], JSON_THROW_ON_ERROR)) ?>" aria-label="Select <?= $escape($name) ?> for <?= $escape($customerName) ?>"></div>
+<div class="units-table-cell reseller-bulk-select" role="cell"><?php if ($view !== 'backup' || !$backupLegacyGoogle): ?><input type="checkbox" form="reseller-bulk-resources" name="selected_resources[]" value="<?= $escape(json_encode(['customer' => $customerName, 'name' => $name], JSON_THROW_ON_ERROR)) ?>" aria-label="Select <?= $escape($name) ?> for <?= $escape($customerName) ?>"><?php endif; ?></div>
 <?php endif; ?>
 <div class="units-table-cell units-table-heading-cell" role="cell"><a href="<?= $detailUrl ?>"><?= $escape($name) ?></a></div>
 <div class="units-table-cell" role="cell"><a href="?customer=<?= rawurlencode($customerName) ?>"><?= $escape($customerName) ?></a></div>

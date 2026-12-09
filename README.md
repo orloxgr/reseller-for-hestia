@@ -2,7 +2,7 @@
 
 An independent reseller addon for [HestiaCP](https://hestiacp.com/). An administrator chooses which existing Hestia packages each reseller may offer. Resellers create and manage only their own ordinary Hestia customer accounts from a dedicated panel. There is no billing system.
 
-**Development preview. Use an isolated test server; this release is not ready for production.** Some normal-user options and compatibility checks remain unfinished.
+**Development preview. Use an isolated test server; this release is not ready for production.** External-service and newer-version compatibility checks remain unfinished.
 
 ## Features
 
@@ -13,7 +13,7 @@ An independent reseller addon for [HestiaCP](https://hestiacp.com/). An administ
 - Select up to 20 owned WEB, DNS, MAIL, database or CRON resources from a combined service list to suspend or restore them together. The whole selection is checked against the current list before any action, and each resource is checked again by the backend.
 - Delete an owned WEB, DNS, MAIL, database, CRON or backup item directly from its combined list row, or delete up to 20 selected items after typing the exact selection count. The addon checks the current page before a batch deletion and checks each item again before its native Hestia delete command.
 - Start a new WEB, DNS, MAIL, database, CRON or backup item from its combined service list by choosing an owned customer. Manage an item directly from its row; suspension and restoration apply where the service supports them. Select-all is available when the current page fits the 20-item bulk limit.
-- The combined BACKUP list offers direct download when a local archive is ready, remote fetch when configured, and confirmed restore or delete actions. Google backups must be fetched before restore; Hestia handles retrieval during other supported remote restores.
+- The combined BACKUP list offers direct download when a local archive is ready, remote fetch when configured, and confirmed restore or delete actions for supported providers. A legacy Google backup requires a local copy before restore; its fetch and delete actions are unavailable on Hestia 1.10.10.
 - Admin package approvals govern new customer accounts and package changes. Revoking an approval does not silently change existing native Hestia accounts.
 - Follow the signed-in user's Hestia theme, including the built-in dark theme. The addon uses Hestia's stylesheets and panel layout, navigation, toolbar, form, button and responsive list components without changing Hestia files. Customer actions stay on addon-owned routes with ownership checks.
 - Manage customer WEB, DNS, MAIL, databases, cron jobs, backups, files and account settings. WEB domains can use a selected IP and optionally create their DNS zone and MAIL domain. WEB and MAIL domains can generate or replace manual certificates through Hestia's native commands, show certificate details and explicitly reveal the installed certificate and key. DNS records can change their internal ID. Customers can still sign in to their own Hestia accounts.
@@ -68,7 +68,8 @@ An active customer File Manager request temporarily blocks uninstall; retry afte
 - Active customer File Manager and Web Terminal requests also prevent transfer, deletion or suspension until those requests finish.
 - Active customer backup, SQL export and WEB log downloads prevent ownership transfer until the stream ends.
 - Verify remote FTP backup uploads on hosts that confine Hestia's FTP client with AppArmor; Hestia can list a remote backup even when an upload fails.
-- WEB Let's Encrypt issuance passed through a temporary public ACME-only tunnel on an isolated Hestia lab. MAIL issuance and a direct public-DNS test remain. B2 and legacy Google backup providers also need real-provider tests.
+- Local, SFTP, FTP and Rclone backup flows passed on isolated labs. B2 still needs a real-provider test. Hestia 1.10.10 lists legacy Google backup metadata but has no `google_download` or `google_delete` implementation; the addon does not offer fetch or delete for those entries. An administrator must provide a local copy for restore and manage any remote copy separately.
+- WEB Let's Encrypt issuance passed through a temporary public ACME-only tunnel on an isolated Hestia lab. MAIL issuance and a direct public-DNS test remain.
 - The addon refuses an individual WEB, DNS or MAIL domain deletion if Hestia's native deletion would match another domain name.
 
 The code passed automated unit and security checks without skips on Linux Hestia labs. Real reseller sessions covered customer isolation, major resource flows, install, live-customer addon upgrade and clean uninstall, including on a server with existing users and addons. These results do not replace the remaining release checks.

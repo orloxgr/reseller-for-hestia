@@ -165,6 +165,14 @@ $backupForm['confirm_bulk_delete'] = 'DELETE 1';
 $result = reseller_bulk_resources(['view' => 'backup'], $backupForm, 'seller', $bridge);
 verify($result['failure'] !== '' && !$calls,
        'Backup name with another customer prefix reached the backend.');
+$calls = [];
+$rows[1]['item']['TYPE'] = 'google';
+$backupForm['selected_resources'] = [selection('clienta', $backupA), selection('clientb', $backupB)];
+$backupForm['confirm_bulk_delete'] = 'DELETE 2';
+$result = reseller_bulk_resources(['view' => 'backup'], $backupForm, 'seller', $bridge);
+verify(strpos($result['failure'], 'legacy Google') !== false && count($calls) === 1,
+       'Legacy Google entry allowed a partial bulk backup deletion.');
+$rows[1]['item']['TYPE'] = 'b2';
 
 $calls = [];
 $result = reseller_bulk_resources(['view' => 'web', 'q' => "bad\nquery"], $form, 'seller', $bridge);
@@ -251,10 +259,12 @@ $aggregateResources['rows'][0]['item'] = ['TYPE' => 'google', 'CACHED' => false]
 ob_start();
 require __DIR__ . '/../panel/aggregate_resources.php';
 $markup = ob_get_clean();
-verify(strpos($markup, 'name="operation" value="fetch"') !== false &&
+verify(strpos($markup, 'name="operation" value="fetch"') === false &&
        strpos($markup, 'name="operation" value="restore"') === false &&
-       strpos($markup, 'name="operation" value="delete"') !== false,
-       'Uncached Google backup row allowed restore or hid fetch/delete.');
+       strpos($markup, 'name="operation" value="delete"') === false &&
+       strpos($markup, 'name="selected_resources[]"') === false &&
+       strpos($markup, 'Legacy Google archive: administrator action required') !== false,
+       'Uncached Google backup row exposed unsupported actions.');
 $aggregateResources['rows'][0]['item'] = ['TYPE' => 'local', 'CACHED' => true];
 $readOnly = true;
 ob_start();

@@ -85,6 +85,8 @@ $addMode = ($_GET['add'] ?? '') === '1';
             $domain, $name, ($item['WEBMAIL'] ?? '') !== ''
                 ? $item['WEBMAIL'] : ($resources['webmail_client'] ?? ''),
             $_SESSION['WEBMAIL_ALIAS'] ?? '') : null;
+    $legacyGoogleBackup = $view === 'backup' &&
+        in_array('google', explode(',', (string) ($item['TYPE'] ?? '')), true);
 ?>
 <div class="units-table-row" role="row"><div class="units-table-cell" role="cell"><?= $escape($name) ?></div><div class="units-table-cell" role="cell">
 <?php if ($view === 'web'): ?>IP: <?= $escape($item['IP'] ?? '') ?> · PHP: <?= $escape($item['BACKEND'] ?? '') ?> · SSL: <?= $escape($item['SSL'] ?? '') ?><?php if (($item['U_DISK'] ?? '') !== ''): ?> · Disk: <?= $escape($item['U_DISK']) ?> MB<?php endif; ?><?php if (($item['U_BANDWIDTH'] ?? '') !== ''): ?> · Bandwidth: <?= $escape($item['U_BANDWIDTH']) ?> MB<?php endif; ?><br><a href="?customer=<?= rawurlencode($selectedCustomer) ?>&amp;view=web-domain&amp;domain=<?= rawurlencode($name) ?>">Manage domain</a><?php if (!$readOnly && !$selectedCustomerSuspended): ?> · <a href="<?= $url ?>&amp;site_download=<?= rawurlencode($name) ?>&amp;token=<?= rawurlencode($token) ?>">Download site ZIP</a><?php endif; ?>
@@ -133,15 +135,17 @@ $addMode = ($_GET['add'] ?? '') === '1';
 <?php endif; ?>
 <?php if ($view === 'backup'): ?>
 <?php if (!empty($item['CACHED'])): ?><a href="<?= $url ?>&amp;backup_download=<?= rawurlencode($name) ?>">Download</a> · <?php endif; ?><a href="?customer=<?= rawurlencode($selectedCustomer) ?>&amp;view=backup-detail&amp;backup=<?= rawurlencode($name) ?>">View contents</a>
-<?php if (array_intersect(explode(',', (string) ($item['TYPE'] ?? '')), ['sftp', 'ftp', 'b2', 'rclone', 'google'])): ?>
+<?php if (!$legacyGoogleBackup && array_intersect(explode(',', (string) ($item['TYPE'] ?? '')), ['sftp', 'ftp', 'b2', 'rclone'])): ?>
 <form method="post" action="<?= $url ?>"><input type="hidden" name="token" value="<?= $escape($token) ?>"><input type="hidden" name="customer" value="<?= $escape($selectedCustomer) ?>"><input type="hidden" name="action" value="resource-change"><input type="hidden" name="kind" value="backup"><input type="hidden" name="operation" value="fetch"><input type="hidden" name="backup" value="<?= $escape($name) ?>"><button class="button" <?= $readOnly ? 'disabled' : '' ?>>Fetch remote archive</button></form>
 <?php endif; ?>
-<?php if (!in_array('google', explode(',', (string) ($item['TYPE'] ?? '')), true) || !empty($item['CACHED'])): ?>
+<?php if (!$legacyGoogleBackup || !empty($item['CACHED'])): ?>
 <details><summary>Restore backup</summary><form method="post" action="<?= $url ?>"><input type="hidden" name="token" value="<?= $escape($token) ?>"><input type="hidden" name="customer" value="<?= $escape($selectedCustomer) ?>"><input type="hidden" name="action" value="resource-change"><input type="hidden" name="kind" value="backup"><input type="hidden" name="operation" value="restore"><input type="hidden" name="backup" value="<?= $escape($name) ?>"><label class="form-label">Type <?= $escape($name) ?><input class="form-control" name="confirm" required></label><button class="button" <?= $readOnly ? 'disabled' : '' ?>>Schedule full restore</button></form></details>
 <?php endif; ?>
 <?php endif; ?>
-<?php if ($view === 'backup'): ?>
+<?php if ($view === 'backup' && !$legacyGoogleBackup): ?>
 <details><summary>Delete backup</summary><form method="post" action="<?= $url ?>"><input type="hidden" name="token" value="<?= $escape($token) ?>"><input type="hidden" name="customer" value="<?= $escape($selectedCustomer) ?>"><input type="hidden" name="action" value="resource-change"><input type="hidden" name="kind" value="backup"><input type="hidden" name="operation" value="delete"><input type="hidden" name="backup" value="<?= $escape($name) ?>"><label class="form-label">Type <?= $escape($name) ?><input class="form-control" name="confirm" required></label><button class="button" <?= $readOnly ? 'disabled' : '' ?>>Delete permanently</button></form></details>
+<?php elseif ($view === 'backup'): ?>
+<span class="muted">Legacy Google archive: ask the administrator to manage the remote copy.</span>
 <?php else: ?>
 <details><summary>Delete</summary><form method="post" action="<?= $url ?>"><input type="hidden" name="token" value="<?= $escape($token) ?>"><input type="hidden" name="customer" value="<?= $escape($selectedCustomer) ?>"><input type="hidden" name="action" value="resource-change"><input type="hidden" name="kind" value="<?= $escape($view) ?>"><input type="hidden" name="operation" value="delete">
 <?php if (in_array($view, ['web', 'dns', 'mail'], true)): ?><input type="hidden" name="domain" value="<?= $escape($name) ?>">

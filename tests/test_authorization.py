@@ -2592,6 +2592,13 @@ class AuthorizationTests(unittest.TestCase):
         with self.assertRaises(reseller.Refused):
             self.request('resellerone', 'resource-change', customer='clientone', kind='backup',
                          operation='restore', backup=backup, confirm=backup)
+        for operation in ('fetch', 'delete'):
+            with self.subTest(operation=operation), self.assertRaisesRegex(
+                    reseller.Refused, 'legacy Google'):
+                self.request('resellerone', 'resource-change', customer='clientone',
+                             kind='backup', operation=operation, backup=backup, confirm=backup)
+        self.assertFalse(any(command[0] in ('v-schedule-user-backup-download',
+                                             'v-delete-user-backup') for command in self.commands))
         self.service._backup_cached = lambda *args: True
         self.request('resellerone', 'resource-change', customer='clientone', kind='backup',
                      operation='restore', backup=backup, confirm=backup)

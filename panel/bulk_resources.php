@@ -76,6 +76,10 @@ function reseller_bulk_resources(array $query, array $form, string $actor, calla
              (($visible[$key]['SUSPENDED'] ?? '') === 'yes') !== ($operation === 'unsuspend'))) {
             return ['message' => '', 'failure' => 'Selected resource access or state changed. Refresh the list.'];
         }
+        if ($kind === 'backup' &&
+            in_array('google', explode(',', (string) ($visible[$key]['TYPE'] ?? '')), true)) {
+            return ['message' => '', 'failure' => 'Hestia 1.10.10 cannot delete legacy Google archives.'];
+        }
     }
 
     $succeeded = [];

@@ -20,7 +20,9 @@ declare(strict_types=1);
 <form method="post" action="<?= $actionUrl ?>"><input type="hidden" name="token" value="<?= $escape($token) ?>"><input type="hidden" name="action" value="resource-change"><input type="hidden" name="customer" value="<?= $escape($customerName) ?>"><input type="hidden" name="kind" value="backup"><input type="hidden" name="operation" value="restore"><input type="hidden" name="backup" value="<?= $escape($name) ?>">
 <label class="form-label">Type <?= $escape($name) ?> to restore<input class="form-control" name="confirm" maxlength="255" autocomplete="off" required></label><button class="button">Schedule restore</button></form></details></li>
 <?php endif; ?>
+<?php if (!$backupLegacyGoogle): ?>
 <li class="units-table-row-action"><details><summary class="units-table-row-action-link" title="Delete <?= $escape($name) ?>" aria-label="Delete <?= $escape($name) ?> for <?= $escape($customerName) ?>"><i class="fas fa-trash icon-red" aria-hidden="true"></i><span class="u-hide-desktop">Delete</span></summary>
 <form method="post" action="<?= $actionUrl ?>"><input type="hidden" name="token" value="<?= $escape($token) ?>"><input type="hidden" name="action" value="resource-change"><input type="hidden" name="customer" value="<?= $escape($customerName) ?>"><input type="hidden" name="kind" value="backup"><input type="hidden" name="operation" value="delete"><input type="hidden" name="backup" value="<?= $escape($name) ?>">
 <label class="form-label">Type <?= $escape($name) ?> to delete<input class="form-control" name="confirm" maxlength="255" autocomplete="off" required></label><button class="button">Delete permanently</button></form></details></li>
+<?php endif; ?>
 <?php endif; ?>
