@@ -92,6 +92,25 @@ $config['frontend_config']['app_name'] = 'File Manager - Hestia Control Panel';
 $config['frontend_config']['logo'] = '/images/logo.svg';
 $config['frontend_config']['guest_redirection'] =
     '/plugins/reseller/?customer=' . rawurlencode($filegatorCustomer);
+// Bulma's integer breakpoints leave a gap at fractional CSS viewport widths
+// between 1023 and 1024 px. Keep Hestia's native Exit link visible there.
+$viewConfig =& $config['services']['Filegator\\Services\\View\\ViewInterface']['config'];
+$viewConfig['add_to_head'] = (string) ($viewConfig['add_to_head'] ?? '') . '
+<style>
+@media screen and (min-width: 1023px) and (max-width: 1024px) {
+    nav.navbar .navbar-burger { display: none !important; }
+    nav.navbar .navbar-menu {
+        display: flex !important;
+        flex-grow: 1;
+        align-items: stretch;
+        padding: 0 !important;
+        background: transparent !important;
+        box-shadow: none !important;
+    }
+    nav.navbar .navbar-end { display: flex !important; margin-left: auto; }
+    nav.navbar .navbar-end .navbar-item { display: flex; align-items: center; }
+}
+</style>';
 $config['services']['Filegator\\Services\\Auth\\AuthInterface'] = [
     'handler' => '\\ResellerFilegatorAuth',
     'config' => [
