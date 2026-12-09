@@ -68,6 +68,8 @@ class UninstallTests(unittest.TestCase):
         self.paths = paths
 
     def test_removes_only_addon_owned_artifacts(self):
+        (self.paths['STATE'] / '.user-lifecycle.lock').write_text(
+            '# Managed by reseller-for-hestia\n1003.000000\n')
         manage.uninstall()
         self.assertTrue((self.native / 'user.conf').exists())
         for name in ('RELEASES', 'ROUTE', 'MENU', 'COMMAND', 'SUDOERS', 'STATE',
