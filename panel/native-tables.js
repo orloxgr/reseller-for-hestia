@@ -17,9 +17,13 @@ document.addEventListener('DOMContentLoaded', () => {
       });
     }
   }
-  const selectAll = document.querySelector('#reseller-select-all-customers');
-  if (selectAll) {
-    const choices = Array.from(document.querySelectorAll('input[name="selected_customers[]"]'));
+  for (const [selectAllId, choiceName] of [
+    ['reseller-select-all-customers', 'selected_customers[]'],
+    ['reseller-select-all-resources', 'selected_resources[]'],
+  ]) {
+    const selectAll = document.getElementById(selectAllId);
+    if (!selectAll) continue;
+    const choices = Array.from(document.querySelectorAll(`input[name="${choiceName}"]`));
     selectAll.addEventListener('change', () => {
       for (const choice of choices) choice.checked = selectAll.checked;
     });

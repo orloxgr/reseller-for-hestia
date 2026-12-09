@@ -1,0 +1,133 @@
+<?php
+declare(strict_types=1);
+
+require __DIR__ . '/../panel/bulk_resources.php';
+
+function verify(bool $condition, string $message): void
+{
+    if (!$condition) throw new RuntimeException($message);
+}
+
+function selection(string $customer, string $name): string
+{
+    return json_encode(['customer' => $customer, 'name' => $name], JSON_THROW_ON_ERROR);
+}
+
+$rows = [
+    ['customer' => 'clienta', 'name' => 'a.example.test', 'item' => ['SUSPENDED' => 'no']],
+    ['customer' => 'clientb', 'name' => 'b.example.test', 'item' => ['SUSPENDED' => 'no']],
+];
+$calls = [];
+$bridge = static function (array $request) use (&$calls, &$rows): array {
+    $calls[] = $request;
+    if ($request['action'] === 'resource-list-all') {
+        return ['ok' => true, 'kind' => $request['kind'], 'rows' => $rows];
+    }
+    return ['ok' => true, 'customer' => $request['customer'], 'kind' => $request['kind'] ?? null];
+};
+$form = ['bulk_operation' => 'suspend',
+         'selected_resources' => [selection('clienta', 'a.example.test'),
+                                  selection('clientb', 'b.example.test')]];
+$query = ['view' => 'web', 'page' => '2', 'q' => 'example'];
+$result = reseller_bulk_resources($query, $form, 'seller', $bridge);
+verify($result['failure'] === '' && $result['message'] === '2 resources updated.', 'Owned WEB batch failed.');
+verify(count($calls) === 3 && $calls[0] === ['actor' => 'seller', 'action' => 'resource-list-all',
+    'kind' => 'web', 'page' => 2, 'query' => 'example'], 'WEB batch did not preflight its page.');
+verify($calls[1]['action'] === 'resource-change' && $calls[1]['customer'] === 'clienta' &&
+       $calls[1]['domain'] === 'a.example.test' && $calls[1]['operation'] === 'suspend',
+       'WEB batch sent the wrong resource operation.');
+
+$calls = [];
+$form['selected_resources'][] = selection('foreign', 'f.example.test');
+$result = reseller_bulk_resources($query, $form, 'seller', $bridge);
+verify($result['failure'] !== '' && count($calls) === 1 &&
+       $calls[0]['action'] === 'resource-list-all', 'Foreign selection changed an owned resource.');
+
+$calls = [];
+$form['selected_resources'] = [selection('clienta', 'a.example.test'),
+                               selection('clienta', 'a.example.test')];
+$result = reseller_bulk_resources($query, $form, 'seller', $bridge);
+verify($result['failure'] !== '' && !$calls, 'Duplicate selection reached the backend.');
+
+$calls = [];
+$badForm = ['bulk_operation' => 'suspend',
+            'selected_resources' => ['unexpected-key' => selection('clienta', 'a.example.test')]];
+$result = reseller_bulk_resources($query, $badForm, 'seller', $bridge);
+verify($result['failure'] !== '' && !$calls, 'Associative selection reached the backend.');
+
+$calls = [];
+$form['selected_resources'] = [selection('clienta', 'a.example.test'),
+                               selection('clientb', 'b.example.test')];
+$rows[1]['item']['SUSPENDED'] = 'yes';
+$result = reseller_bulk_resources($query, $form, 'seller', $bridge);
+verify($result['failure'] !== '' && count($calls) === 1, 'Mixed suspension state mutated a resource.');
+
+$calls = [];
+$rows = [['customer' => 'clienta', 'name' => 'clienta_db', 'item' => ['SUSPENDED' => 'yes']]];
+$result = reseller_bulk_resources(['view' => 'db'],
+    ['bulk_operation' => 'unsuspend', 'selected_resources' => [selection('clienta', 'clienta_db')]],
+    'seller', $bridge);
+verify($result['failure'] === '' && ($calls[1]['database'] ?? null) === 'clienta_db' &&
+       $calls[1]['operation'] === 'unsuspend', 'Database restore routed incorrectly.');
+
+$calls = [];
+$rows = [['customer' => 'clienta', 'name' => '4', 'item' => ['SUSPENDED' => 'no']]];
+$result = reseller_bulk_resources(['view' => 'cron'],
+    ['bulk_operation' => 'suspend', 'selected_resources' => [selection('clienta', '4')]],
+    'seller', $bridge);
+verify($result['failure'] === '' && $calls[1] === ['actor' => 'seller', 'customer' => 'clienta',
+       'action' => 'cron-suspend', 'job' => '4'], 'CRON suspend routed incorrectly.');
+
+$calls = [];
+$rows = [
+    ['customer' => 'clienta', 'name' => 'a.example.test', 'item' => ['SUSPENDED' => 'no']],
+    ['customer' => 'clientb', 'name' => 'b.example.test', 'item' => ['SUSPENDED' => 'no']],
+];
+$partialBridge = static function (array $request) use (&$calls, &$rows): array {
+    $calls[] = $request;
+    if ($request['action'] === 'resource-list-all')
+        return ['ok' => true, 'kind' => $request['kind'], 'rows' => $rows];
+    if ($request['customer'] === 'clientb') return ['ok' => false, 'error' => 'Native action failed.'];
+    return ['ok' => true, 'customer' => $request['customer'], 'kind' => $request['kind']];
+};
+$result = reseller_bulk_resources(['view' => 'mail'],
+    ['bulk_operation' => 'suspend', 'selected_resources' => [
+        selection('clienta', 'a.example.test'), selection('clientb', 'b.example.test')]],
+    'seller', $partialBridge);
+verify($result['message'] === '1 resource updated.' &&
+       strpos($result['failure'], 'clientb/b.example.test') !== false && count($calls) === 3,
+       'Partial native failure was hidden.');
+
+$calls = [];
+$result = reseller_bulk_resources(['view' => 'backup'], $form, 'seller', $bridge);
+verify($result['failure'] !== '' && !$calls, 'Unsupported bulk action reached the backend.');
+
+$calls = [];
+$result = reseller_bulk_resources(['view' => 'web', 'q' => "bad\nquery"], $form, 'seller', $bridge);
+verify($result['failure'] !== '' && !$calls, 'Invalid search reached the backend.');
+
+$view = 'web';
+$readOnly = false;
+$token = 'test-token';
+$escape = static fn($value): string => htmlspecialchars((string) $value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+$_GET = ['view' => 'web'];
+$aggregateResources = ['ok' => true, 'kind' => 'web', 'page' => 0, 'page_size' => 50,
+                       'total' => 1, 'rows' => [[
+                           'customer' => 'clienta', 'name' => 'a.example.test',
+                           'item' => ['SUSPENDED' => 'no', 'IP' => '127.0.0.1']]]];
+ob_start();
+require __DIR__ . '/../panel/aggregate_resources.php';
+$markup = ob_get_clean();
+verify(strpos($markup, 'id="reseller-bulk-resources"') !== false &&
+       strpos($markup, 'name="selected_resources[]"') !== false &&
+       strpos($markup, 'id="reseller-select-all-resources"') !== false,
+       'Aggregate WEB list did not render bulk controls.');
+$view = 'backup';
+$aggregateResources['kind'] = 'backup';
+ob_start();
+require __DIR__ . '/../panel/aggregate_resources.php';
+$markup = ob_get_clean();
+verify(strpos($markup, 'id="reseller-bulk-resources"') === false,
+       'Aggregate backup list exposed an unsupported bulk operation.');
+
+echo "Bulk resource cases passed.\n";
