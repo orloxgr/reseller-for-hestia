@@ -541,6 +541,7 @@ if ($role === 'reseller' && $selectedCustomer !== '') {
     } elseif (in_array($view, ['web', 'web-domain', 'web-logs', 'quick-apps', 'quick-app', 'dns', 'dns-domain', 'mail', 'mail-domain', 'mail-dns', 'db', 'backup', 'backup-detail', 'backup-exclusions', 'backup-incremental', 'backup-incremental-detail', 'backup-incremental-files', 'dns-records', 'mail-accounts', 'stats', 'history', 'logins', 'notifications'], true)) {
         $resources = $bridge(['actor' => $actor, 'action' => 'resource-list', 'customer' => $selectedCustomer,
                               'kind' => $view, 'domain' => $domain, 'app' => is_string($_GET['app'] ?? null) ? $_GET['app'] : '', 'backup' => $backupName, 'snapshot' => $snapshotName,
+                              'account' => is_string($_GET['account'] ?? null) ? $_GET['account'] : '',
                               'folder' => $resticFolder, 'page' => $filePage,
                               'log_type' => is_string($_GET['log_type'] ?? null) ? $_GET['log_type'] : 'access']);
         if ($view === 'db' && !empty($resources['ok'])) {
