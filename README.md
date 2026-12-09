@@ -2,7 +2,7 @@
 
 An independent reseller addon for [HestiaCP](https://hestiacp.com/). An administrator chooses which existing Hestia packages each reseller may offer. Resellers create and manage only their own ordinary Hestia customer accounts from a dedicated panel. There is no billing system.
 
-**Development preview. Use an isolated test server; this release is not ready for production.** External-service and newer-version compatibility checks remain unfinished.
+**Tested with HestiaCP 1.10.10.** Review the current limits before installing on a production server. Other Hestia versions and some external-service flows have not been verified.
 
 ## Features
 
@@ -29,10 +29,10 @@ The addon checks customer ownership and package policy on each privileged reques
 
 ## Install
 
-Requires a local HestiaCP installation, Python 3, Git and root access. This candidate was tested with HestiaCP 1.10.10. On a test server:
+Requires a local HestiaCP installation, Python 3, Git and root access. Install on a HestiaCP 1.10.10 server:
 
 ```sh
-bash -o pipefail -c 'curl -fsSL https://raw.githubusercontent.com/orloxgr/reseller-for-hestia/v0.1.42/tools/bootstrap.sh | sudo sh -s -- install v0.1.42'
+bash -o pipefail -c 'curl -fsSL https://raw.githubusercontent.com/orloxgr/reseller-for-hestia/v1.0.0/tools/bootstrap.sh | sudo sh -s -- install v1.0.0'
 ```
 
 The installer checks out the specified release tag in a temporary directory, installs the addon, and removes that checkout. Review the script at the same URL before running it as root. Omitting the tag uses the latest development `main` branch. Upgrade and uninstall refuse changed addon-managed files; releases carry an inventory of their code files so unrelated content is not overwritten or removed.
@@ -44,7 +44,7 @@ Sign in to Hestia as an administrator, open **Reseller**, create a reseller and 
 ## Upgrade
 
 ```sh
-bash -o pipefail -c 'curl -fsSL https://raw.githubusercontent.com/orloxgr/reseller-for-hestia/v0.1.42/tools/bootstrap.sh | sudo sh -s -- upgrade v0.1.42'
+bash -o pipefail -c 'curl -fsSL https://raw.githubusercontent.com/orloxgr/reseller-for-hestia/v1.0.0/tools/bootstrap.sh | sudo sh -s -- upgrade v1.0.0'
 ```
 
 When upgrading from the old Files screen, the installer checks for active file jobs and cleans interrupted staging with the previous release before switching. After a successful switch, it removes that release and its custom file worker.
@@ -72,7 +72,7 @@ An active customer File Manager request temporarily blocks uninstall; retry afte
 - WEB Let's Encrypt issuance passed through a temporary public ACME-only tunnel on an isolated Hestia lab. MAIL issuance and a direct public-DNS test remain.
 - The addon refuses an individual WEB, DNS or MAIL domain deletion if Hestia's native deletion would match another domain name.
 
-The code passed automated unit and security checks without skips on Linux Hestia labs. Real reseller sessions covered customer isolation, major resource flows, install, live-customer addon upgrade and clean uninstall, including on a server with existing users and addons. These results do not replace the remaining release checks.
+The code passed automated unit and security checks without skips on Linux Hestia labs. Real reseller sessions covered customer isolation, major resource flows, install, upgrade with existing customers and clean uninstall, including on a server with existing users and addons. The unverified flows are listed above.
 
 Run the local checks with:
 
