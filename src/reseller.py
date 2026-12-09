@@ -2641,6 +2641,8 @@ class Service:
         customer_fields = self.customer(username, actor)
         action = request.get('action')
         kind = request.get('kind')
+        if not isinstance(kind, str) or not (1 <= len(kind) <= 64):
+            raise Refused('Unknown customer service.')
         if action == 'resource-list':
             if kind in CUSTOMER_FEEDS:
                 page = request.get('page', 0)

@@ -73,6 +73,13 @@ class AuthorizationTests(unittest.TestCase):
                 self.request('resellerone', action)
         self.assertEqual(self.commands, [])
 
+    def test_malformed_resource_kind_is_refused_without_running_hestia_commands(self):
+        for kind in (None, {}, [], 0, '', 'a' * 65):
+            with self.subTest(kind=kind), self.assertRaisesRegex(reseller.Refused,
+                                                                  'Unknown customer service'):
+                self.request('resellerone', 'resource-list', customer='clientone', kind=kind)
+        self.assertEqual(self.commands, [])
+
     @unittest.skipUnless(os.name == 'posix', 'Linux file locks required')
     def test_native_user_lifecycle_calls_are_spaced_across_requests(self):
         now = [1000.0]
