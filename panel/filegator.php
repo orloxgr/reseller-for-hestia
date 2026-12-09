@@ -92,12 +92,14 @@ $config['frontend_config']['app_name'] = 'File Manager - Hestia Control Panel';
 $config['frontend_config']['logo'] = '/images/logo.svg';
 $config['frontend_config']['guest_redirection'] =
     '/plugins/reseller/?customer=' . rawurlencode($filegatorCustomer);
-// Bulma's integer breakpoints leave a gap at fractional CSS viewport widths
-// between 1023 and 1024 px. Keep Hestia's native Exit link visible there.
+// Keep the native FileGator Exit link visible on the right at narrow widths.
+// FileGator's mobile burger puts it in a dropdown that can appear empty when
+// the panel is shown in a narrow side window.
 $viewConfig =& $config['services']['Filegator\\Services\\View\\ViewInterface']['config'];
 $viewConfig['add_to_head'] = (string) ($viewConfig['add_to_head'] ?? '') . '
 <style>
-@media screen and (min-width: 1023px) and (max-width: 1024px) {
+@media screen and (max-width: 1023.99px) {
+    nav.navbar { display: flex; align-items: center; }
     nav.navbar .navbar-burger { display: none !important; }
     nav.navbar .navbar-menu {
         display: flex !important;
@@ -108,7 +110,10 @@ $viewConfig['add_to_head'] = (string) ($viewConfig['add_to_head'] ?? '') . '
         box-shadow: none !important;
     }
     nav.navbar .navbar-end { display: flex !important; margin-left: auto; }
-    nav.navbar .navbar-end .navbar-item { display: flex; align-items: center; }
+    nav.navbar .navbar-end .navbar-item { display: flex; align-items: center; white-space: nowrap; }
+}
+@media screen and (max-width: 600px) {
+    nav.navbar .navbar-end .navbar-item.profile { display: none !important; }
 }
 </style>';
 $config['services']['Filegator\\Services\\Auth\\AuthInterface'] = [
