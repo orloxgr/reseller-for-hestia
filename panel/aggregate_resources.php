@@ -54,7 +54,10 @@ $addLabel = $addLabels[$view] ?? 'Add resource';
         $parts = [($item['MIN'] ?? '') . ' ' . ($item['HOUR'] ?? '') . ' ' . ($item['DAY'] ?? '') . ' ' . ($item['MONTH'] ?? '') . ' ' . ($item['WDAY'] ?? ''),
                   strlen($command) > 120 ? substr($command, 0, 120) . '…' : $command];
     }
-    elseif ($view === 'backup') $parts = ['Date: ' . ($item['DATE'] ?? ''), 'Size: ' . ($item['SIZE'] ?? '')];
+    elseif ($view === 'backup') $parts = ['Date: ' . ($item['DATE'] ?? ''),
+                                         'Size: ' . ($item['SIZE'] ?? ''),
+                                         'Type: ' . ($item['TYPE'] ?? ''),
+                                         'Local copy: ' . (!empty($item['CACHED']) ? 'ready' : 'not present')];
     if (($item['SUSPENDED'] ?? '') === 'yes') $parts[] = 'Suspended';
     $suspended = ($item['SUSPENDED'] ?? '') === 'yes';
     $changeAction = $view === 'cron' ? 'cron-' . ($suspended ? 'unsuspend' : 'suspend') : 'resource-change';
@@ -63,6 +66,11 @@ $addLabel = $addLabels[$view] ?? 'Add resource';
         $name, $item['STATS'] ?? '', $item['SSL'] ?? '') : null;
     $webmailUrl = $view === 'mail' && !$suspended ? reseller_for_hestia_webmail_url(
         $name, $item['WEBMAIL'] ?? '', $_SESSION['WEBMAIL_ALIAS'] ?? '') : null;
+    $backupCached = $view === 'backup' && !empty($item['CACHED']);
+    $backupTypes = $view === 'backup' ? explode(',', (string) ($item['TYPE'] ?? '')) : [];
+    $backupRemote = count(array_intersect($backupTypes, ['sftp', 'ftp', 'b2', 'rclone', 'google'])) > 0;
+    $backupNeedsFetch = in_array('google', $backupTypes, true) && !$backupCached;
+    $actionUrl = '?view=' . rawurlencode($view) . '&amp;page=' . $escape($page) . $pageQuery;
 ?>
 <div class="units-table-row <?= $suspended ? 'disabled' : '' ?>" role="row">
 <?php if ($bulkAvailable): ?>
@@ -76,6 +84,7 @@ $addLabel = $addLabels[$view] ?? 'Add resource';
 <?php if ($siteUrl !== null): ?><li class="units-table-row-action"><a class="units-table-row-action-link" href="<?= $escape($siteUrl) ?>" target="_blank" rel="noopener noreferrer" title="Visit <?= $escape($name) ?>" aria-label="Visit <?= $escape($name) ?> for <?= $escape($customerName) ?>"><i class="fas fa-square-up-right icon-lightblue" aria-hidden="true"></i><span class="u-hide-desktop">Visit</span></a></li><?php endif; ?>
 <?php if ($statsUrl !== null): ?><li class="units-table-row-action"><a class="units-table-row-action-link" href="<?= $escape($statsUrl) ?>" target="_blank" rel="noopener noreferrer" title="Statistics for <?= $escape($name) ?>" aria-label="Statistics for <?= $escape($name) ?>, customer <?= $escape($customerName) ?>"><i class="fas fa-chart-bar icon-maroon" aria-hidden="true"></i><span class="u-hide-desktop">Statistics</span></a></li><?php endif; ?>
 <?php if ($webmailUrl !== null): ?><li class="units-table-row-action"><a class="units-table-row-action-link" href="<?= $escape($webmailUrl) ?>" target="_blank" rel="noopener noreferrer" title="Open Webmail for <?= $escape($name) ?>" aria-label="Open Webmail for <?= $escape($name) ?>, customer <?= $escape($customerName) ?>"><i class="fas fa-paper-plane icon-lightblue" aria-hidden="true"></i><span class="u-hide-desktop">Webmail</span></a></li><?php endif; ?>
+<?php if ($view === 'backup') require __DIR__ . '/aggregate_backup_actions.php'; ?>
 <?php if (!$readOnly && $view === 'web'): ?>
 <li class="units-table-row-action"><a class="units-table-row-action-link" href="?customer=<?= rawurlencode($customerName) ?>&amp;view=web&amp;site_download=<?= rawurlencode($name) ?>&amp;token=<?= rawurlencode($token) ?>" title="Download site ZIP for <?= $escape($name) ?>" aria-label="Download site ZIP for <?= $escape($name) ?>, customer <?= $escape($customerName) ?>"><i class="fas fa-download icon-blue" aria-hidden="true"></i><span class="u-hide-desktop">Download site</span></a></li>
 <?php endif; ?>
