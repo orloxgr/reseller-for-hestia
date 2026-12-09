@@ -2658,11 +2658,11 @@ class Service:
             private_key.chmod(0o600)
             self.runner(command_name, username, domain, folder)
 
-    def _generate_web_ssl(self, username, domain, item, request):
+    def _generate_web_ssl(self, username, domain, item, request, command_name):
         algorithm = self._letsencrypt_key_algo(request)
         aliases = self._letsencrypt_aliases(item, request)
         names = [domain, *([alias for alias in aliases.split(',') if alias] if aliases else [])]
-        self._generate_ssl('v-add-web-domain-ssl', username, domain, names, algorithm)
+        self._generate_ssl(command_name, username, domain, names, algorithm)
 
     def _letsencrypt_aliases(self, item, request):
         configured = item.get('ALIAS', '')
@@ -3108,13 +3108,17 @@ class Service:
                                'ssl-force-disable', 'ssl-hsts-enable', 'ssl-hsts-disable'):
                 item = self._web_domain(username, domain)
                 if operation == 'ssl-install':
-                    if item.get('SSL') == 'yes':
-                        raise Refused('Web SSL is already enabled.')
-                    self._install_ssl('v-add-web-domain-ssl', username, domain, request)
+                    if item.get('LETSENCRYPT') == 'yes':
+                        raise Refused('Remove the Let’s Encrypt certificate before installing a manual certificate.')
+                    command = ('v-change-web-domain-sslcert' if item.get('SSL') == 'yes'
+                               else 'v-add-web-domain-ssl')
+                    self._install_ssl(command, username, domain, request)
                 elif operation == 'ssl-generate':
-                    if item.get('SSL') == 'yes':
-                        raise Refused('Web SSL is already enabled.')
-                    self._generate_web_ssl(username, domain, item, request)
+                    if item.get('LETSENCRYPT') == 'yes':
+                        raise Refused('Remove the Let’s Encrypt certificate before generating a manual certificate.')
+                    command = ('v-change-web-domain-sslcert' if item.get('SSL') == 'yes'
+                               else 'v-add-web-domain-ssl')
+                    self._generate_web_ssl(username, domain, item, request, command)
                 elif operation == 'ssl-delete':
                     if item.get('SSL') != 'yes' or item.get('LETSENCRYPT') == 'yes':
                         raise Refused('Manual web SSL is not enabled.')
@@ -3512,13 +3516,17 @@ class Service:
                                'letsencrypt-disable'):
                 item = self._mail_domain(username, domain)
                 if operation == 'ssl-install':
-                    if item.get('SSL') == 'yes':
-                        raise Refused('Mail SSL is already enabled.')
-                    self._install_ssl('v-add-mail-domain-ssl', username, domain, request)
+                    if item.get('LETSENCRYPT') == 'yes':
+                        raise Refused('Remove the Let’s Encrypt certificate before installing a manual certificate.')
+                    command = ('v-change-mail-domain-sslcert' if item.get('SSL') == 'yes'
+                               else 'v-add-mail-domain-ssl')
+                    self._install_ssl(command, username, domain, request)
                 elif operation == 'ssl-generate':
-                    if item.get('SSL') == 'yes':
-                        raise Refused('Mail SSL is already enabled.')
-                    self._generate_ssl('v-add-mail-domain-ssl', username, domain,
+                    if item.get('LETSENCRYPT') == 'yes':
+                        raise Refused('Remove the Let’s Encrypt certificate before generating a manual certificate.')
+                    command = ('v-change-mail-domain-sslcert' if item.get('SSL') == 'yes'
+                               else 'v-add-mail-domain-ssl')
+                    self._generate_ssl(command, username, domain,
                                        ['mail.' + domain], self._letsencrypt_key_algo(request))
                 elif operation == 'ssl-delete':
                     if item.get('SSL') != 'yes' or item.get('LETSENCRYPT') == 'yes':

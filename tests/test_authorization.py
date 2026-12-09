@@ -2071,12 +2071,13 @@ class AuthorizationTests(unittest.TestCase):
                 return json.dumps({'site.example': mail})
             if command == 'v-list-mail-domain':
                 return json.dumps({'site.example': mail})
-            if command in ('v-add-web-domain-ssl', 'v-add-mail-domain-ssl'):
+            if command in ('v-add-web-domain-ssl', 'v-change-web-domain-sslcert',
+                           'v-add-mail-domain-ssl', 'v-change-mail-domain-sslcert'):
                 folder = Path(args[3])
                 temporary_paths.append(folder)
                 self.assertIn('BEGIN CERTIFICATE', (folder / 'site.example.crt').read_text())
                 self.assertIn('BEGIN PRIVATE KEY', (folder / 'site.example.key').read_text())
-                (web if command == 'v-add-web-domain-ssl' else mail)['SSL'] = 'yes'
+                (web if '-web-' in command else mail)['SSL'] = 'yes'
             elif command in ('v-delete-web-domain-ssl', 'v-delete-mail-domain-ssl'):
                 (web if command == 'v-delete-web-domain-ssl' else mail)['SSL'] = 'no'
             elif command.endswith('-ssl-force'):
@@ -2100,6 +2101,16 @@ class AuthorizationTests(unittest.TestCase):
         self.request('resellerone', 'resource-change', kind='web', operation='ssl-install',
                      certificate=certificate, private_key=private_key, **base)
         self.assertTrue(temporary_paths and not temporary_paths[0].exists())
+        self.request('resellerone', 'resource-change', kind='web', operation='ssl-install',
+                     certificate=certificate, private_key=private_key, **base)
+        self.assertIn(('v-change-web-domain-sslcert', 'clientone', 'site.example',
+                       str(temporary_paths[-1])), self.commands)
+        self.assertFalse(temporary_paths[-1].exists())
+        web['LETSENCRYPT'] = 'yes'
+        with self.assertRaises(reseller.Refused):
+            self.request('resellerone', 'resource-change', kind='web', operation='ssl-install',
+                         certificate=certificate, private_key=private_key, **base)
+        web['LETSENCRYPT'] = 'no'
         for operation in ('ssl-force-enable', 'ssl-force-disable',
                           'ssl-hsts-enable', 'ssl-hsts-disable'):
             self.request('resellerone', 'resource-change', kind='web', operation=operation, **base)
@@ -2111,6 +2122,16 @@ class AuthorizationTests(unittest.TestCase):
         self.request('resellerone', 'resource-change', kind='mail', operation='ssl-install',
                      certificate=certificate, private_key=private_key, **base)
         self.assertTrue(not temporary_paths[-1].exists())
+        self.request('resellerone', 'resource-change', kind='mail', operation='ssl-install',
+                     certificate=certificate, private_key=private_key, **base)
+        self.assertIn(('v-change-mail-domain-sslcert', 'clientone', 'site.example',
+                       str(temporary_paths[-1])), self.commands)
+        self.assertFalse(temporary_paths[-1].exists())
+        mail['LETSENCRYPT'] = 'yes'
+        with self.assertRaises(reseller.Refused):
+            self.request('resellerone', 'resource-change', kind='mail', operation='ssl-install',
+                         certificate=certificate, private_key=private_key, **base)
+        mail['LETSENCRYPT'] = 'no'
         self.request('resellerone', 'resource-change', kind='mail', operation='ssl-delete',
                      confirm='site.example', **base)
 
