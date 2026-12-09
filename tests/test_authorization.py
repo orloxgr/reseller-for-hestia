@@ -248,6 +248,20 @@ class AuthorizationTests(unittest.TestCase):
                 self.request('resellerone', 'resource-list-all', kind='web', query='bad\nsearch')
             self.assertEqual(calls, [('clientone', 'web'), ('clientthree', 'web')] * 4)
 
+    def test_aggregate_resources_rejects_replaced_account_during_native_read(self):
+        def replaced_account(username, kind):
+            self.assertEqual((username, kind), ('clientone', 'web'))
+            self.accounts['clientone'] = ('replacement-identity',
+                                          {'ROLE': 'user', 'SUSPENDED': 'no'})
+            return {'replacement.example': {'IP': '192.0.2.1'}}
+
+        with mock.patch.object(self.service, 'services', return_value={'web': True}), \
+             mock.patch.object(self.service, '_resource', side_effect=replaced_account):
+            result = self.request('resellerone', 'resource-list-all', kind='web')
+        self.assertEqual(result['rows'], [])
+        self.assertEqual(result['total'], 0)
+        self.assertEqual(result['unavailable_customers'], ['clientone'])
+
     def test_aggregate_resources_can_reach_items_after_page_1000(self):
         items = {f'site-{index:05d}.test': {'IP': '192.0.2.1'}
                  for index in range(50_052)}

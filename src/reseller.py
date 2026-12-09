@@ -2726,6 +2726,10 @@ class Service:
                     items = self._dispatch(dict(actor=actor, action='cron-list', customer=username))['jobs']
                 else:
                     items = self._public_resource(kind, self._resource(username, kind))
+                # Native account changes can happen outside this addon's locks.
+                # Never return a replacement user's resources if that account
+                # appeared while the Hestia list command was running.
+                self.customer(username, actor)
             except Refused:
                 unavailable.append(username)
                 continue
