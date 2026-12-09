@@ -109,6 +109,10 @@ verify($result['failure'] !== '' && !$calls, 'Invalid search reached the backend
 $view = 'web';
 $readOnly = false;
 $token = 'test-token';
+$state = ['customers' => [
+    ['username' => 'clienta', 'status' => 'active', 'suspended' => false],
+    ['username' => 'clientb', 'status' => 'active', 'suspended' => true],
+]];
 $escape = static fn($value): string => htmlspecialchars((string) $value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
 $_GET = ['view' => 'web'];
 $aggregateResources = ['ok' => true, 'kind' => 'web', 'page' => 0, 'page_size' => 50,
@@ -122,6 +126,19 @@ verify(strpos($markup, 'id="reseller-bulk-resources"') !== false &&
        strpos($markup, 'name="selected_resources[]"') !== false &&
        strpos($markup, 'id="reseller-select-all-resources"') !== false,
        'Aggregate WEB list did not render bulk controls.');
+verify(strpos($markup, 'id="reseller-add-customer"') !== false &&
+       strpos($markup, 'value="clienta"') !== false &&
+       strpos($markup, 'value="clientb"') === false &&
+       strpos($markup, 'Add WEB domain') !== false,
+       'Aggregate WEB add form did not restrict the customer selector.');
+$aggregateResources['rows'] = array_fill(0, 21, $aggregateResources['rows'][0]);
+$aggregateResources['total'] = 21;
+ob_start();
+require __DIR__ . '/../panel/aggregate_resources.php';
+$markup = ob_get_clean();
+verify(strpos($markup, 'id="reseller-select-all-resources"') === false &&
+       strpos($markup, 'Select up to 20 resources at a time.') !== false,
+       'Over-limit aggregate page offered an unusable Select all control.');
 $view = 'backup';
 $aggregateResources['kind'] = 'backup';
 ob_start();
@@ -129,5 +146,22 @@ require __DIR__ . '/../panel/aggregate_resources.php';
 $markup = ob_get_clean();
 verify(strpos($markup, 'id="reseller-bulk-resources"') === false,
        'Aggregate backup list exposed an unsupported bulk operation.');
+verify(strpos($markup, 'Schedule backup') !== false && strpos($markup, 'name="add"') !== false,
+       'Aggregate backup list lacked a customer-scoped add route.');
+$view = 'cron';
+$aggregateResources['kind'] = 'cron';
+ob_start();
+require __DIR__ . '/../panel/aggregate_resources.php';
+$markup = ob_get_clean();
+verify(strpos($markup, 'Add CRON job') !== false && strpos($markup, 'name="add"') === false,
+       'Aggregate CRON add route did not open the customer cron page.');
+$view = 'web';
+$readOnly = true;
+ob_start();
+require __DIR__ . '/../panel/aggregate_resources.php';
+$markup = ob_get_clean();
+verify(strpos($markup, 'id="reseller-add-customer"') === false &&
+       strpos($markup, 'id="reseller-bulk-resources"') === false,
+       'Read-only session displayed mutation controls.');
 
 echo "Bulk resource cases passed.\n";

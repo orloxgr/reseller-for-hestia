@@ -15,15 +15,25 @@ $aggregateQuery = is_string($_GET['q'] ?? null) ? $_GET['q'] : '';
 $pageQuery = $aggregateQuery !== '' ? '&amp;q=' . rawurlencode($aggregateQuery) : '';
 $bulkAvailable = !$readOnly && !empty($aggregateResources['rows']) &&
     in_array($view, ['web', 'dns', 'mail', 'db', 'cron'], true);
+$selectAllAvailable = $bulkAvailable && count($aggregateResources['rows']) <= 20;
+$addCustomers = array_values(array_filter($state['customers'] ?? [], static fn($row): bool =>
+    is_array($row) && ($row['status'] ?? '') === 'active' && empty($row['suspended']) &&
+    is_string($row['username'] ?? null)));
+$addLabels = ['web' => 'Add WEB domain', 'dns' => 'Add DNS zone',
+              'mail' => 'Add MAIL domain', 'db' => 'Add database',
+              'cron' => 'Add CRON job', 'backup' => 'Schedule backup'];
+$addLabel = $addLabels[$view] ?? 'Add resource';
 ?>
 <div class="toolbar reseller-customer-toolbar"><div class="toolbar-inner">
+<?php if (!$readOnly && $addCustomers): ?><div class="toolbar-buttons reseller-aggregate-add"><form method="get" action="/plugins/reseller/"><input type="hidden" name="view" value="<?= $escape($view) ?>"><?php if ($view !== 'cron'): ?><input type="hidden" name="add" value="1"><?php endif; ?><label class="u-hidden-visually" for="reseller-add-customer">Customer for new resource</label><select class="form-select" id="reseller-add-customer" name="customer" required><option value="">Customer</option><?php foreach ($addCustomers as $row): ?><option value="<?= $escape($row['username']) ?>"><?= $escape($row['username']) ?></option><?php endforeach; ?></select><button class="button button-secondary"><i class="fas fa-circle-plus icon-green" aria-hidden="true"></i> <?= $escape($addLabel) ?></button></form></div><?php endif; ?>
 <?php if ($bulkAvailable): ?><form id="reseller-bulk-resources" class="reseller-bulk-customers" method="post" action="?view=<?= rawurlencode($view) ?>&amp;page=<?= $escape($page) ?><?= $pageQuery ?>"><input type="hidden" name="token" value="<?= $escape($token) ?>"><input type="hidden" name="action" value="bulk-resource-state"><label class="u-hidden-visually" for="reseller-bulk-resource-operation">Apply to selected resources</label><select class="form-select" id="reseller-bulk-resource-operation" name="bulk_operation" required><option value="">Apply to selected</option><option value="suspend">Suspend</option><option value="unsuspend">Restore</option></select><button class="button button-secondary" title="Apply to selected resources" aria-label="Apply to selected resources"><i class="fas fa-arrow-right" aria-hidden="true"></i></button></form><?php endif; ?>
 <div class="toolbar-right"><div class="toolbar-search"><form method="get" action="/plugins/reseller/"><input type="hidden" name="view" value="<?= $escape($view) ?>"><input class="form-control" type="search" name="q" maxlength="100" value="<?= $escape($aggregateQuery) ?>" placeholder="Search <?= $escape(strtolower($aggregateLabels[$view] ?? 'resources')) ?>" aria-label="Search <?= $escape($aggregateLabels[$view] ?? 'resources') ?>"><button class="toolbar-input-submit" title="Search" aria-label="Search"><i class="fas fa-magnifying-glass" aria-hidden="true"></i></button></form></div></div></div></div>
 <section class="reseller-aggregate-list">
 <h2><?= $escape($aggregateLabels[$view] ?? $view) ?> <small class="muted"><?= $escape($total) ?></small></h2>
+<?php if ($bulkAvailable && !$selectAllAvailable): ?><p class="muted">Select up to 20 resources at a time.</p><?php endif; ?>
 <?php if (!empty($aggregateResources['unavailable_customers'])): ?><p class="notice error">Some customer accounts require review: <?= $escape(implode(', ', $aggregateResources['unavailable_customers'])) ?></p><?php endif; ?>
 <?php if (!$total): ?><p class="muted"><?= $aggregateQuery !== '' ? 'No matching' : 'No' ?> <?= $escape(strtolower($aggregateLabels[$view] ?? 'resources')) ?> for your customers.</p><?php else: ?>
-<div class="units-table" role="table"><div class="units-table-header" role="row"><?php if ($bulkAvailable): ?><div class="units-table-cell reseller-bulk-select" role="columnheader"><input type="checkbox" id="reseller-select-all-resources" aria-label="Select all visible resources"></div><?php endif; ?><div class="units-table-cell" role="columnheader">Name</div><div class="units-table-cell" role="columnheader">Customer</div><div class="units-table-cell" role="columnheader">Details</div></div>
+<div class="units-table" role="table"><div class="units-table-header" role="row"><?php if ($bulkAvailable): ?><div class="units-table-cell reseller-bulk-select" role="columnheader"><?php if ($selectAllAvailable): ?><input type="checkbox" id="reseller-select-all-resources" aria-label="Select all visible resources"><?php endif; ?></div><?php endif; ?><div class="units-table-cell" role="columnheader">Name</div><div class="units-table-cell" role="columnheader">Customer</div><div class="units-table-cell" role="columnheader">Details</div></div>
 <?php foreach (($aggregateResources['rows'] ?? []) as $row):
     if (!is_array($row) || !is_array($row['item'] ?? null)) continue;
     $customerName = (string) ($row['customer'] ?? '');
