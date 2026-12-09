@@ -4274,6 +4274,17 @@ class Service:
                                'ORDER BY created_at DESC LIMIT 10', (actor, customer, identity)).fetchall()
         return dict(customer=customer, jobs=[dict(row) for row in rows])
 
+    def _database_export_source(self, row):
+        role, _ = self.actor(row['reseller'])
+        if role != 'reseller':
+            raise Refused('Reseller access changed.')
+        self.customer(row['customer'], row['reseller'])
+        if self.account(row['customer'], 'user')[0] != row['identity']:
+            raise Refused('Customer identity changed during export.')
+        item = self._resource(row['customer'], 'db', row['database_name'])[row['database_name']]
+        if item.get('TYPE') != row['db_type']:
+            raise Refused('Database type changed during export.')
+
     def run_database_export_job(self, job_id):
         job_id = identifier(job_id, ARCHIVE_ID, 'database export job')
         lock_path = self._database_export_path(job_id, '.lock')
@@ -4303,13 +4314,7 @@ class Service:
             status, message = 'done', ''
             native = None
             try:
-                role, _ = self.actor(row['reseller'])
-                if role != 'reseller':
-                    raise Refused('Reseller access changed.')
-                self.customer(row['customer'], row['reseller'])
-                item = self._resource(row['customer'], 'db', row['database_name'])[row['database_name']]
-                if item.get('TYPE') != row['db_type']:
-                    raise Refused('Database type changed during export.')
+                self._database_export_source(row)
                 if str(self._database_backup_location()) != row['backup_folder']:
                     raise Refused('Hestia backup location changed during export.')
                 native_stage = self._database_native_stage(row, create=True)
@@ -4358,10 +4363,7 @@ class Service:
                 except (EOFError, gzip.BadGzipFile, OSError) as exc:
                     raise Refused('Native database export is incomplete.') from exc
                 self._database_native_cleanup(row)
-                self.customer(row['customer'], row['reseller'])
-                item = self._resource(row['customer'], 'db', row['database_name'])[row['database_name']]
-                if item.get('TYPE') != row['db_type']:
-                    raise Refused('Database type changed during export.')
+                self._database_export_source(row)
                 os.replace(part, self._database_export_path(job_id, '.sql.gz'))
             except Refused as exc:
                 status, message = 'failed', str(exc)
