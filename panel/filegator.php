@@ -93,34 +93,28 @@ $config['frontend_config']['logo'] = '/images/logo.svg';
 $config['frontend_config']['guest_redirection'] =
     '/plugins/reseller/?customer=' . rawurlencode($filegatorCustomer);
 $resellerReturnUrl = $config['frontend_config']['guest_redirection'];
-// FileGator's mobile menu can collapse into a burger with no visible Exit.
-// Render the return link through its supported view configuration, independently
-// of the Vue menu. Do not call FileGator's logout API: it ends the Hestia session.
+// Render a direct return link in FileGator's navbar. Its Vue logout action
+// ends the Hestia session, so it must not be used for this customer context.
 $viewConfig =& $config['services']['Filegator\\Services\\View\\ViewInterface']['config'];
 $viewConfig['add_to_head'] = (string) ($viewConfig['add_to_head'] ?? '') . '
 <style>
 nav.navbar .navbar-burger { display: none !important; }
 nav.navbar .navbar-item.logout { display: none !important; }
-nav.navbar .navbar-end { padding-right: 200px; }
-.reseller-file-manager-exit {
-    position: absolute;
-    top: 16px;
-    right: 20px;
-    z-index: 20;
-    padding: 8px 12px;
-    border-radius: 4px;
-    color: #fff;
-    background: #222;
-    font-size: 14px;
-    line-height: 20px;
-    white-space: nowrap;
-    text-decoration: none;
-}
-.reseller-file-manager-exit:hover,
-.reseller-file-manager-exit:focus { color: #fff; background: #363636; }
-@media screen and (max-width: 600px) {
-    nav.navbar .navbar-end .navbar-item.profile { display: none !important; }
-    .reseller-file-manager-exit { top: 10px; right: 10px; }
+nav.navbar .navbar-item.profile { display: none !important; }
+nav.navbar .reseller-file-manager-exit { white-space: nowrap; }
+@media screen and (max-width: 1087px) {
+    nav.navbar { display: flex; align-items: center; }
+    nav.navbar .navbar-brand { flex: 0 0 auto; }
+    nav.navbar .navbar-menu,
+    nav.navbar .navbar-menu.is-active {
+        display: flex !important;
+        flex: 1 1 auto;
+        min-width: 0;
+        padding: 0;
+        background: transparent !important;
+        box-shadow: none !important;
+    }
+    nav.navbar .navbar-end { display: flex; margin-left: auto; }
 }
 </style>';
 $viewConfig['add_to_body'] = (string) ($viewConfig['add_to_body'] ?? '') .
@@ -130,14 +124,14 @@ $viewConfig['add_to_body'] = (string) ($viewConfig['add_to_body'] ?? '') .
     var destination = ' . json_encode($resellerReturnUrl,
         JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_THROW_ON_ERROR) . ';
     function showExit() {
-        var navbar = document.querySelector("nav.navbar");
-        if (!navbar || navbar.querySelector(".reseller-file-manager-exit")) return;
+        var navbarEnd = document.querySelector("nav.navbar .navbar-end");
+        if (!navbarEnd || navbarEnd.querySelector(".reseller-file-manager-exit")) return;
         var link = document.createElement("a");
-        link.className = "reseller-file-manager-exit";
+        link.className = "navbar-item reseller-file-manager-exit";
         link.href = destination;
         link.textContent = "Exit to Control Panel »";
         link.setAttribute("aria-label", "Exit to Control Panel");
-        navbar.appendChild(link);
+        navbarEnd.appendChild(link);
     }
     new MutationObserver(showExit).observe(document.body, { childList: true, subtree: true });
     showExit();
