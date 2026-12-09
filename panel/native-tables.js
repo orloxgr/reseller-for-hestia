@@ -37,7 +37,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const bulkResources = document.getElementById('reseller-bulk-resources');
   if (bulkResources) {
     const operation = bulkResources.querySelector('select[name="bulk_operation"]');
-    const label = bulkResources.querySelector('.reseller-bulk-delete-confirm');
+    const label = document.querySelector('.reseller-bulk-delete-confirm');
     const confirmation = label?.querySelector('input[name="confirm_bulk_delete"]');
     const choices = document.querySelectorAll('input[name="selected_resources[]"]');
     if (operation && label && confirmation) {
@@ -47,7 +47,6 @@ document.addEventListener('DOMContentLoaded', () => {
         if (next !== expected) confirmation.value = '';
         expected = next;
         const deleting = operation.value === 'delete';
-        bulkResources.classList.toggle('is-deleting', deleting);
         label.hidden = !deleting;
         confirmation.disabled = !deleting;
         confirmation.required = deleting;
