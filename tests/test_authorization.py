@@ -296,6 +296,72 @@ class AuthorizationTests(unittest.TestCase):
                           result['rows'][0]['name']), (1, 'clientone', '1'))
         self.assertEqual(len(cron_calls), 1)
 
+    def test_web_alias_dns_sync_only_adds_an_exact_owned_record(self):
+        web = {'ALIAS': 'www.site.example', 'IP': '192.0.2.10'}
+        zone = {'site.example': {'SUSPENDED': 'no'}}
+        records = {}
+        with mock.patch.object(self.service, 'services', return_value={'dns': True}), \
+             mock.patch.object(self.service, '_web_domain', return_value=web), \
+             mock.patch.object(self.service, '_resource', return_value=zone), \
+             mock.patch.object(self.service, '_web_ips', return_value={'192.0.2.10': '203.0.113.10'}), \
+             mock.patch.object(self.service, '_json_cli', return_value=records):
+            self.request('resellerone', 'resource-change', customer='clientone', kind='web',
+                         operation='alias-add', domain='site.example', alias='blog.site.example',
+                         sync_dns='yes')
+            self.assertEqual(self.commands[-2:], [
+                ('v-add-web-domain-alias', 'clientone', 'site.example', 'blog.site.example', 'yes'),
+                ('v-add-dns-record', 'clientone', 'site.example', 'blog', 'A', '203.0.113.10')])
+            self.commands.clear()
+
+            records['1'] = {'RECORD': 'blog', 'TYPE': 'CNAME', 'VALUE': 'foreign.example'}
+            with self.assertRaisesRegex(reseller.Refused, 'existing DNS record'):
+                self.request('resellerone', 'resource-change', customer='clientone', kind='web',
+                             operation='alias-add', domain='site.example', alias='blog.site.example',
+                             sync_dns='yes')
+            self.assertEqual(self.commands, [])
+            records.clear()
+
+            with self.assertRaisesRegex(reseller.Refused, 'separately in the DNS tab'):
+                self.request('resellerone', 'resource-change', customer='clientone', kind='web',
+                             operation='alias-add', domain='site.example', alias='other.example',
+                             sync_dns='yes')
+            self.assertEqual(self.commands, [])
+
+            self.request('resellerone', 'resource-change', customer='clientone', kind='web',
+                         operation='alias-dns-add', domain='site.example', alias='www.site.example')
+            self.assertEqual(self.commands, [
+                ('v-add-dns-record', 'clientone', 'site.example', 'www', 'A', '203.0.113.10')])
+            self.commands.clear()
+            records['2'] = {'RECORD': 'www', 'TYPE': 'A', 'VALUE': '203.0.113.10',
+                            'SUSPENDED': 'no'}
+            self.request('resellerone', 'resource-change', customer='clientone', kind='web',
+                         operation='alias-dns-add', domain='site.example', alias='www.site.example')
+            self.assertEqual(self.commands, [])
+
+            self.request('resellerone', 'resource-change', customer='clientone', kind='web',
+                         operation='alias-delete', domain='site.example', alias='www.site.example',
+                         confirm='www.site.example')
+            self.assertEqual(self.commands, [
+                ('v-delete-web-domain-alias', 'clientone', 'site.example', 'www.site.example', 'yes')])
+            self.commands.clear()
+
+            def failing_dns(*args):
+                self.commands.append(args)
+                if args[0] == 'v-add-dns-record':
+                    raise reseller.Refused('Native DNS limit reached.')
+
+            with mock.patch.object(self.service, 'runner', side_effect=failing_dns), \
+                 self.assertRaisesRegex(reseller.Refused, 'WEB alias was added, but DNS was not'):
+                self.request('resellerone', 'resource-change', customer='clientone', kind='web',
+                             operation='alias-add', domain='site.example', alias='new.site.example',
+                             sync_dns='yes')
+            self.assertEqual(self.commands[0],
+                             ('v-add-web-domain-alias', 'clientone', 'site.example',
+                              'new.site.example', 'yes'))
+            with self.assertRaises(reseller.Refused):
+                self.request('resellertwo', 'resource-change', customer='clientone', kind='web',
+                             operation='alias-dns-add', domain='site.example', alias='www.site.example')
+
     def test_incremental_snapshots_follow_admin_policy_and_customer_ownership(self):
         key = self.service.hestia / 'data/users/clientone/restic.conf'
         key.parent.mkdir(parents=True)
