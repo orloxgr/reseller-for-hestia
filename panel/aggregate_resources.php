@@ -92,6 +92,16 @@ $addLabel = $addLabels[$view] ?? 'Add resource';
 <?php endif; ?>
 <button class="units-table-row-action-link" title="<?= $suspended ? 'Restore' : 'Suspend' ?> <?= $escape($name) ?>" aria-label="<?= $suspended ? 'Restore' : 'Suspend' ?> <?= $escape($name) ?> for <?= $escape($customerName) ?>"><i class="fas <?= $suspended ? 'fa-play icon-green' : 'fa-pause icon-highlight' ?>" aria-hidden="true"></i><span class="u-hide-desktop"><?= $suspended ? 'Restore' : 'Suspend' ?></span></button>
 </form></li>
+<li class="units-table-row-action"><details><summary class="units-table-row-action-link" title="Delete <?= $escape($name) ?>" aria-label="Delete <?= $escape($name) ?> for <?= $escape($customerName) ?>"><i class="fas fa-trash icon-red" aria-hidden="true"></i><span class="u-hide-desktop">Delete</span></summary><form method="post" action="?view=<?= rawurlencode($view) ?>&amp;page=<?= $escape($page) ?><?= $pageQuery ?>">
+<input type="hidden" name="token" value="<?= $escape($token) ?>">
+<input type="hidden" name="action" value="<?= $view === 'cron' ? 'cron-delete' : 'resource-change' ?>">
+<input type="hidden" name="customer" value="<?= $escape($customerName) ?>">
+<?php if ($view === 'cron'): ?><input type="hidden" name="job" value="<?= $escape($name) ?>"><?php else: ?>
+<input type="hidden" name="kind" value="<?= $escape($view) ?>"><input type="hidden" name="operation" value="delete">
+<input type="hidden" name="<?= $view === 'db' ? 'database' : 'domain' ?>" value="<?= $escape($name) ?>">
+<?php endif; ?>
+<label class="form-label">Type <?= $escape($name) ?> to delete<input class="form-control" name="confirm" maxlength="253" autocomplete="off" required></label><button class="button">Delete permanently</button>
+</form></details></li>
 <?php endif; ?>
 </ul></div>
 </div>

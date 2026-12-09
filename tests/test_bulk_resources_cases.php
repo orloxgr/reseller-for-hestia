@@ -134,6 +134,10 @@ verify(strpos($markup, 'id="reseller-add-customer"') !== false &&
 verify(strpos($markup, 'aria-label="Suspend a.example.test for clienta"') !== false &&
        strpos($markup, 'name="domain" value="a.example.test"') !== false,
        'Aggregate WEB row did not route its owned action.');
+verify(strpos($markup, 'aria-label="Delete a.example.test for clienta"') !== false &&
+       strpos($markup, 'name="operation" value="delete"') !== false &&
+       strpos($markup, 'name="confirm"') !== false,
+       'Aggregate WEB row lacked a confirmed delete action.');
 $aggregateResources['rows'] = array_fill(0, 21, $aggregateResources['rows'][0]);
 $aggregateResources['total'] = 21;
 ob_start();
@@ -153,6 +157,8 @@ verify(strpos($markup, 'Schedule backup') !== false && strpos($markup, 'name="ad
        'Aggregate backup list lacked a customer-scoped add route.');
 verify(strpos($markup, 'aria-label="Suspend a.example.test for clienta"') === false,
        'Aggregate backup list exposed an unsupported suspend action.');
+verify(strpos($markup, 'aria-label="Delete a.example.test for clienta"') === false,
+       'Aggregate backup list exposed an unsupported delete action.');
 $view = 'cron';
 $aggregateResources['kind'] = 'cron';
 ob_start();
@@ -163,6 +169,8 @@ verify(strpos($markup, 'Add CRON job') !== false && strpos($markup, 'name="add"'
 verify(strpos($markup, 'name="action" value="cron-suspend"') !== false &&
        strpos($markup, 'name="job" value="a.example.test"') !== false,
        'Aggregate CRON row did not use the owned job route.');
+verify(strpos($markup, 'name="action" value="cron-delete"') !== false,
+       'Aggregate CRON row did not use the owned delete route.');
 $view = 'db';
 $aggregateResources['kind'] = 'db';
 ob_start();
@@ -170,6 +178,8 @@ require __DIR__ . '/../panel/aggregate_resources.php';
 $markup = ob_get_clean();
 verify(strpos($markup, 'name="database" value="a.example.test"') !== false,
        'Aggregate database row used a domain field.');
+verify(strpos($markup, 'name="operation" value="delete"') !== false,
+       'Aggregate database row lacked delete.');
 $view = 'web';
 $readOnly = true;
 ob_start();
@@ -177,7 +187,8 @@ require __DIR__ . '/../panel/aggregate_resources.php';
 $markup = ob_get_clean();
 verify(strpos($markup, 'id="reseller-add-customer"') === false &&
        strpos($markup, 'id="reseller-bulk-resources"') === false &&
-       strpos($markup, 'aria-label="Suspend a.example.test for clienta"') === false,
+       strpos($markup, 'aria-label="Suspend a.example.test for clienta"') === false &&
+       strpos($markup, 'aria-label="Delete a.example.test for clienta"') === false,
        'Read-only session displayed mutation controls.');
 
 function humanize_usage_size($value, $precision) { return '0'; }
