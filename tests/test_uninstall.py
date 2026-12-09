@@ -50,6 +50,8 @@ class UninstallTests(unittest.TestCase):
             (directory / '.addon-owner').write_text(manage.ID + '\n')
         paths['FILEGATOR_TMP'].chmod(0o711)
         manage.ensure_file_manager_request_lock()
+        self.hestiaweb_gid = (manage.pwd.getpwnam('hestiaweb').pw_gid
+                              if os.name == 'posix' else 0)
         (paths['ROUTE'] / 'index.php').write_text('<?php\n// Managed by ' + manage.ID + '\n')
         for name, first in (('MENU', '// Managed by '), ('COMMAND', '#!/bin/sh\n# Managed by '),
                             ('SUDOERS', '# Managed by ')):
@@ -283,7 +285,8 @@ class UninstallTests(unittest.TestCase):
             return subprocess.CompletedProcess(args, 0, stdout='', stderr='')
 
         with patch.object(manage.pwd, 'getpwnam',
-                          return_value=types.SimpleNamespace(pw_name='hestiaweb')):
+                          return_value=types.SimpleNamespace(pw_name='hestiaweb',
+                                                             pw_gid=self.hestiaweb_gid)):
             with patch.object(manage.subprocess, 'run', side_effect=fake_run):
                 with patch.object(manage, 'invalidate_panel_route'):
                     with self.assertRaises(subprocess.CalledProcessError):
@@ -321,7 +324,8 @@ class UninstallTests(unittest.TestCase):
             return subprocess.CompletedProcess(args, 0, stdout='', stderr='')
 
         with patch.object(manage.pwd, 'getpwnam',
-                          return_value=types.SimpleNamespace(pw_name='hestiaweb')):
+                          return_value=types.SimpleNamespace(pw_name='hestiaweb',
+                                                             pw_gid=self.hestiaweb_gid)):
             with patch.object(manage.subprocess, 'run', side_effect=fake_run):
                 with patch.object(manage, 'invalidate_panel_route'):
                     manage.install()
@@ -354,7 +358,8 @@ class UninstallTests(unittest.TestCase):
             return subprocess.CompletedProcess(args, 0, stdout='', stderr='')
 
         with patch.object(manage.pwd, 'getpwnam',
-                          return_value=types.SimpleNamespace(pw_name='hestiaweb')):
+                          return_value=types.SimpleNamespace(pw_name='hestiaweb',
+                                                             pw_gid=self.hestiaweb_gid)):
             with patch.object(manage.subprocess, 'run', side_effect=fake_run):
                 with self.assertRaises(subprocess.CalledProcessError):
                     manage.install()
@@ -376,7 +381,8 @@ class UninstallTests(unittest.TestCase):
             return subprocess.CompletedProcess(args, 0, stdout='', stderr='')
 
         with patch.object(manage.pwd, 'getpwnam',
-                          return_value=types.SimpleNamespace(pw_name='hestiaweb')):
+                          return_value=types.SimpleNamespace(pw_name='hestiaweb',
+                                                             pw_gid=self.hestiaweb_gid)):
             with patch.object(manage.subprocess, 'run', side_effect=fake_run):
                 with self.assertRaises(subprocess.CalledProcessError):
                     manage.install()
@@ -396,7 +402,8 @@ class UninstallTests(unittest.TestCase):
             return subprocess.CompletedProcess(args, 0, stdout='', stderr='')
 
         with patch.object(manage.pwd, 'getpwnam',
-                          return_value=types.SimpleNamespace(pw_name='hestiaweb')):
+                          return_value=types.SimpleNamespace(pw_name='hestiaweb',
+                                                             pw_gid=self.hestiaweb_gid)):
             with patch.object(manage.subprocess, 'run', side_effect=fake_run):
                 with self.assertRaisesRegex(RuntimeError, 'addon files changed'):
                     manage.install()
@@ -426,7 +433,8 @@ class UninstallTests(unittest.TestCase):
             return subprocess.CompletedProcess(args, 0, stdout='', stderr='')
 
         with patch.object(manage.pwd, 'getpwnam',
-                          return_value=types.SimpleNamespace(pw_name='hestiaweb')):
+                          return_value=types.SimpleNamespace(pw_name='hestiaweb',
+                                                             pw_gid=self.hestiaweb_gid)):
             with patch.object(manage.subprocess, 'run', side_effect=fake_run):
                 with patch.object(manage, 'invalidate_panel_route',
                                   side_effect=RuntimeError('FPM unavailable')):

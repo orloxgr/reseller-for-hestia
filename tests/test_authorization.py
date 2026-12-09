@@ -979,7 +979,13 @@ class AuthorizationTests(unittest.TestCase):
             self.accounts.pop('clientone')
             raise RuntimeError('simulated process failure after Hestia deletion')
         self.service.runner = deleted_then_failed
-        with self.assertRaises(reseller.Refused), mock.patch.object(reseller.pwd, 'getpwnam', side_effect=KeyError):
+        native_getpwnam = reseller.pwd.getpwnam
+        def absent_customer(username):
+            if username == 'hestiaweb':
+                return native_getpwnam(username)
+            raise KeyError(username)
+        with self.assertRaises(reseller.Refused), mock.patch.object(
+                reseller.pwd, 'getpwnam', side_effect=absent_customer):
             self.request('resellerone', 'delete-customer', customer='clientone', confirm='clientone')
         self.assertEqual(self.commands, [('v-delete-user', 'clientone')])
         self.assertEqual(self.service._pending('clientone')['kind'], 'delete-customer')
