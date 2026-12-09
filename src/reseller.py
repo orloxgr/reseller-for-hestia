@@ -2899,9 +2899,11 @@ class Service:
                             raise Refused('Mail auto-reply message is too long to edit here.')
                     return dict(customer=username, kind=kind, selected_account=selected,
                                 accounts=self._public_resource(kind, {selected: account_item}),
+                                webmail_client=mail_domain.get('WEBMAIL', ''),
                                 autoreply_message=message)
                 return dict(customer=username, kind=kind,
-                            accounts=self._public_resource(kind, accounts))
+                            accounts=self._public_resource(kind, accounts),
+                            webmail_client=mail_domain.get('WEBMAIL', ''))
             if kind == 'mail-domain':
                 domain = self._domain(request.get('domain'))
                 item = self._mail_domain(username, domain)

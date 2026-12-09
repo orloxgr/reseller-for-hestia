@@ -81,7 +81,9 @@ $addMode = ($_GET['add'] ?? '') === '1';
             $name, $item['WEBMAIL'] ?? '', $_SESSION['WEBMAIL_ALIAS'] ?? '') : null;
     $mailboxUrl = $view === 'mail-accounts' && ($item['SUSPENDED'] ?? '') !== 'yes'
         ? reseller_for_hestia_webmail_account_url(
-            $domain, $name, $item['WEBMAIL'] ?? '', $_SESSION['WEBMAIL_ALIAS'] ?? '') : null;
+            $domain, $name, ($item['WEBMAIL'] ?? '') !== ''
+                ? $item['WEBMAIL'] : ($resources['webmail_client'] ?? ''),
+            $_SESSION['WEBMAIL_ALIAS'] ?? '') : null;
 ?>
 <div class="units-table-row" role="row"><div class="units-table-cell" role="cell"><?= $escape($name) ?></div><div class="units-table-cell" role="cell">
 <?php if ($view === 'web'): ?>IP: <?= $escape($item['IP'] ?? '') ?> · PHP: <?= $escape($item['BACKEND'] ?? '') ?> · SSL: <?= $escape($item['SSL'] ?? '') ?><?php if (($item['U_DISK'] ?? '') !== ''): ?> · Disk: <?= $escape($item['U_DISK']) ?> MB<?php endif; ?><?php if (($item['U_BANDWIDTH'] ?? '') !== ''): ?> · Bandwidth: <?= $escape($item['U_BANDWIDTH']) ?> MB<?php endif; ?><br><a href="?customer=<?= rawurlencode($selectedCustomer) ?>&amp;view=web-domain&amp;domain=<?= rawurlencode($name) ?>">Manage domain</a><?php if (!$readOnly && !$selectedCustomerSuspended): ?> · <a href="<?= $url ?>&amp;site_download=<?= rawurlencode($name) ?>&amp;token=<?= rawurlencode($token) ?>">Download site ZIP</a><?php endif; ?>
