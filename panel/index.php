@@ -157,9 +157,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'fs-do
 }
 
 if ($_SERVER['REQUEST_METHOD'] === 'GET' &&
-    (isset($_GET['download']) || isset($_GET['preview']) || isset($_GET['backup_download']) || isset($_GET['database_download']) || isset($_GET['web_log_download']))) {
+    (isset($_GET['download']) || isset($_GET['preview']) || isset($_GET['backup_download']) || isset($_GET['database_download']) || isset($_GET['web_log_download']) || isset($_GET['site_download']))) {
     $customer = $_GET['customer'] ?? null;
-    $selected = array_intersect_key($_GET, array_flip(['download', 'preview', 'backup_download', 'database_download', 'web_log_download']));
+    $selected = array_intersect_key($_GET, array_flip(['download', 'preview', 'backup_download', 'database_download', 'web_log_download', 'site_download']));
     $mode = array_key_first($selected);
     if ($mode === 'download' || $mode === 'preview') {
         http_response_code(410);
@@ -175,7 +175,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' &&
         http_response_code(416);
         exit('Invalid download range.');
     }
-    if ($mode === 'database_download' && ($readOnly || !$validToken($_GET['token'] ?? null))) {
+    if ($mode === 'site_download' && $range !== null) {
+        http_response_code(416);
+        exit('Site downloads do not support byte ranges.');
+    }
+    if (in_array($mode, ['database_download', 'site_download'], true) &&
+        ($readOnly || !$validToken($_GET['token'] ?? null))) {
         http_response_code(403);
         exit('Request token invalid or account is read only.');
     }
@@ -187,7 +192,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' &&
     }
     $actions = ['backup_download' => ['--backup-download', 'backup-download', 'backup'],
                 'database_download' => ['--database-download', 'database-download', 'database'],
-                'web_log_download' => ['--web-log-download', 'web-log-download', 'domain']];
+                'web_log_download' => ['--web-log-download', 'web-log-download', 'domain'],
+                'site_download' => ['--site-download', 'site-download', 'domain']];
     [$commandMode, $action, $field] = $actions[$mode];
     $pipes = [];
     $process = proc_open(
@@ -218,7 +224,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' &&
         http_response_code(($range !== null && ($meta['error'] ?? '') === 'Invalid download range.') ? 416 : 403);
         exit($escape($meta['error'] ?? 'Download refused.'));
     }
-    $filename = in_array($mode, ['database_download', 'web_log_download'], true)
+    $filename = in_array($mode, ['database_download', 'web_log_download', 'site_download'], true)
         ? ($meta['filename'] ?? '') : basename($path);
     if ($mode === 'database_download' && (!is_string($filename) ||
         !preg_match('/^[A-Za-z0-9_]{1,63}\.sql\.gz$/D', $filename))) {
@@ -235,9 +241,19 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' &&
         http_response_code(403);
         exit('Invalid web log download metadata.');
     }
-    header('Content-Type: ' . ($mode === 'database_download' ? 'application/gzip' : 'application/octet-stream'));
+    if ($mode === 'site_download' && (!is_string($filename) ||
+        !preg_match('/^' . preg_quote($customer . '_' . $path . '_', '/') .
+                    '[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{2}-[0-9]{2}-[0-9]{2}\\.zip$/D', $filename))) {
+        fclose($pipes[1]);
+        fclose($pipes[2]);
+        proc_close($process);
+        http_response_code(403);
+        exit('Invalid site download metadata.');
+    }
+    header('Content-Type: ' . ($mode === 'database_download' ? 'application/gzip' :
+        ($mode === 'site_download' ? 'application/zip' : 'application/octet-stream')));
     header('X-Content-Type-Options: nosniff');
-    header('Accept-Ranges: bytes');
+    if ($mode !== 'site_download') header('Accept-Ranges: bytes');
     if ($range !== null) {
         http_response_code(206);
         header('Content-Range: bytes ' . $meta['offset'] . '-' .

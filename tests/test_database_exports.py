@@ -45,6 +45,21 @@ class DatabaseExportMigrationTests(unittest.TestCase):
                 service.db.close()
 
 
+class DatabaseExportIdentityTests(unittest.TestCase):
+    def test_queued_job_cannot_use_recreated_customer_with_same_name(self):
+        service = reseller.Service()
+        row = dict(reseller='seller', customer='client', identity='original-account',
+                   database_name='client_site', db_type='mysql')
+        service.actor = lambda name: ('reseller', None)
+        service.customer = lambda name, owner: {}
+        service._resource = lambda name, kind, database: {database: {'TYPE': 'mysql'}}
+        service.account = lambda name, role: ('replacement-account', {})
+        with self.assertRaisesRegex(reseller.Refused, 'Customer identity changed'):
+            service._database_export_source(row)
+        service.account = lambda name, role: ('original-account', {})
+        service._database_export_source(row)
+
+
 def mount_namespace_available():
     if os.name != 'posix' or os.geteuid() != 0:
         return False
@@ -94,6 +109,7 @@ class DatabaseExportCrashTests(unittest.TestCase):
                 worker.connect()
                 worker.actor = lambda name: ('reseller', None)
                 worker.customer = lambda name, owner: {}
+                worker.account = lambda name, role: ('identity', {})
                 worker._resource = lambda name, kind, database: {database: {'TYPE': 'mysql'}}
                 worker._backup_folder = lambda: str(backup)
                 try:

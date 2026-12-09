@@ -20,7 +20,7 @@ $url = '?customer=' . rawurlencode($selectedCustomer) . '&amp;view=web-domain&am
 <div class="units-table-row" role="row"><div class="units-table-cell" role="columnheader">Statistics</div><div class="units-table-cell" role="cell"><?= $escape($item['STATS'] ?? '') ?></div></div>
 <div class="units-table-row" role="row"><div class="units-table-cell" role="columnheader">FTP users</div><div class="units-table-cell" role="cell"><?= $escape($item['FTP_USER'] ?? '') ?></div></div>
 </div>
-<p><a href="?customer=<?= rawurlencode($selectedCustomer) ?>&amp;view=web-logs&amp;domain=<?= rawurlencode($domain) ?>&amp;log_type=access">Access log</a> · <a href="?customer=<?= rawurlencode($selectedCustomer) ?>&amp;view=web-logs&amp;domain=<?= rawurlencode($domain) ?>&amp;log_type=error">Error log</a> · <a href="?customer=<?= rawurlencode($selectedCustomer) ?>&amp;view=quick-apps&amp;domain=<?= rawurlencode($domain) ?>">Install application</a></p>
+<p><a href="?customer=<?= rawurlencode($selectedCustomer) ?>&amp;view=web-logs&amp;domain=<?= rawurlencode($domain) ?>&amp;log_type=access">Access log</a> · <a href="?customer=<?= rawurlencode($selectedCustomer) ?>&amp;view=web-logs&amp;domain=<?= rawurlencode($domain) ?>&amp;log_type=error">Error log</a> · <a href="?customer=<?= rawurlencode($selectedCustomer) ?>&amp;view=quick-apps&amp;domain=<?= rawurlencode($domain) ?>">Install application</a><?php if (!$readOnly && !$selectedCustomerSuspended): ?> · <a href="<?= $url ?>&amp;site_download=<?= rawurlencode($domain) ?>&amp;token=<?= rawurlencode($token) ?>">Download site ZIP</a><?php endif; ?></p>
 </section>
 <section><h2>IP address</h2>
 <p>Changing this WEB IP also updates matching customer DNS zones and rebuilds the matching MAIL domain.</p>
