@@ -751,6 +751,12 @@ class AuthorizationTests(unittest.TestCase):
                 ('cron-add', {'minute': '*', 'hour': '*', 'day': '*', 'month': '*',
                               'weekday': '*', 'command': '/usr/bin/true'}),
                 ('file-manager-open', {}),
+                ('terminal-status', {}),
+                ('terminal-open', {}),
+                ('terminal-read', {'terminal_id': 'a' * 32, 'cursor': 0}),
+                ('terminal-write', {'terminal_id': 'a' * 32, 'data': 'whoami\n'}),
+                ('terminal-resize', {'terminal_id': 'a' * 32, 'rows': 24, 'cols': 80}),
+                ('terminal-close', {'terminal_id': 'a' * 32}),
             ):
                 with self.subTest(action=action), self.assertRaisesRegex(reseller.Refused,
                                                                           'still running'):

@@ -4546,6 +4546,8 @@ class Service:
         customer_action = action in (
             'transfer-customer', 'delete-customer', 'file-manager-open',
             'database-sso', 'account-change',
+            'terminal-status', 'terminal-open', 'terminal-read', 'terminal-write',
+            'terminal-resize', 'terminal-close',
             'api-create', 'api-show', 'api-delete', 'ssh-add', 'ssh-delete',
             'cron-add', 'cron-change', 'cron-delete', 'cron-suspend', 'cron-unsuspend',
             'cron-notifications-enable', 'cron-notifications-disable') or (
