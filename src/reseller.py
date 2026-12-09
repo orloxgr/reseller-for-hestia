@@ -3818,6 +3818,22 @@ class Service:
             raise Refused('Customer account home changed.')
         return username, account, home_fd
 
+    def stream_download(self, request, mode):
+        """Keep ownership unchanged until a customer download finishes."""
+        downloads = {'--backup-download': self.backup_download,
+                     '--database-download': self.database_download,
+                     '--web-log-download': self.web_log_download}
+        if mode not in downloads or not isinstance(request, dict):
+            raise Refused('Invalid download request.')
+        actor = identifier(request.get('actor'), USER, 'actor')
+        role, _ = self.actor(actor)
+        if role != 'reseller':
+            raise Refused('Reseller access required.')
+        username = identifier(request.get('customer'), USER, 'customer')
+        self.customer(username, actor)
+        with self._customer_change_lock(username):
+            return downloads[mode](request)
+
     def backup_download(self, request):
         if not isinstance(request, dict) or request.get('action') != 'backup-download':
             raise Refused('Invalid backup download request.')
@@ -4846,12 +4862,9 @@ def main():
             service = Service()
             service.runtime_lock_fd = lock_fd
             service.connect()
-            if sys.argv[1:] == ['--backup-download']:
-                return service.backup_download(request)
-            if sys.argv[1:] == ['--web-log-download']:
-                return service.web_log_download(request)
-            if sys.argv[1:] == ['--database-download']:
-                return service.database_download(request)
+            if sys.argv[1:] in (['--backup-download'], ['--web-log-download'],
+                                ['--database-download']):
+                return service.stream_download(request, sys.argv[1])
             if sys.argv[1:]:
                 raise Refused('Unsupported command mode.')
             response = service.dispatch(request)
