@@ -547,6 +547,14 @@ if ($role === 'reseller' && $selectedCustomer !== '') {
 <?php endforeach; ?>
 <?php if (($_SESSION['HIDE_DOCS'] ?? 'no') !== 'yes'): ?><li class="top-bar-menu-item"><a class="top-bar-menu-link" href="https://hestiacp.com/docs/" target="_blank" rel="noopener" title="Help" aria-label="Hestia help"><i class="fas fa-circle-question" aria-hidden="true"></i></a></li><?php endif; ?>
 </ul></nav>
+<?php elseif ($role === 'reseller'): ?>
+<nav class="top-bar-menu reseller-tools-nav" aria-label="Reseller tools"><ul class="top-bar-menu-list reseller-tools-list">
+<li class="top-bar-menu-item"><a class="top-bar-menu-link" href="/list/notifications/" title="My notices" aria-label="My notices"><i class="fas fa-bell" aria-hidden="true"></i></a></li>
+<?php if (($_SESSION['FILE_MANAGER'] ?? null) === 'true'): ?><li class="top-bar-menu-item"><a class="top-bar-menu-link" href="/fm/" title="My files" aria-label="My files"><i class="fas fa-folder" aria-hidden="true"></i></a></li><?php endif; ?>
+<li class="top-bar-menu-item"><a class="top-bar-menu-link" href="/edit/user/?user=<?= rawurlencode($actor) ?>&amp;token=<?= rawurlencode((string) ($_SESSION['token'] ?? '')) ?>" title="My account" aria-label="My account"><i class="fas fa-circle-user" aria-hidden="true"></i></a></li>
+<li class="top-bar-menu-item"><a class="top-bar-menu-link" href="/list/stats/" title="My statistics" aria-label="My statistics"><i class="fas fa-chart-line" aria-hidden="true"></i></a></li>
+<?php if (($_SESSION['HIDE_DOCS'] ?? 'no') !== 'yes'): ?><li class="top-bar-menu-item"><a class="top-bar-menu-link" href="https://hestiacp.com/docs/" target="_blank" rel="noopener" title="Help" aria-label="Hestia help"><i class="fas fa-circle-question" aria-hidden="true"></i></a></li><?php endif; ?>
+</ul></nav>
 <?php endif; ?>
 <a class="top-bar-menu-link" href="/" title="Back to Hestia"><i class="fas fa-arrow-right-from-bracket" aria-hidden="true"></i><span class="u-hidden">Back to Hestia</span></a></div></div></div>
 <?php if ($role === 'reseller'): ?>
