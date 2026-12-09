@@ -414,6 +414,8 @@ class UninstallTests(unittest.TestCase):
     @unittest.skipUnless(os.name == 'posix' and os.geteuid() == 0,
                          'Linux installer and symlink boundary required')
     def test_failed_opcache_invalidation_keeps_both_releases_available(self):
+        # Model an upgrade from the prior release, which had no request gate.
+        (self.paths['FILEGATOR_TMP'] / manage.FILEGATOR_REQUEST_LOCK).unlink()
         hestia = self.paths['HESTIA']
         for name in ('web/inc/main.php', 'web/templates/includes/js.php', 'bin/v-add-user'):
             path = hestia / name
@@ -442,6 +444,7 @@ class UninstallTests(unittest.TestCase):
                         manage.install()
         self.assertEqual(self.paths['ACTIVE'].resolve(), old)
         self.assertEqual((self.paths['ROUTE'] / 'index.php').read_text(), original_route)
+        self.assertFalse((self.paths['FILEGATOR_TMP'] / manage.FILEGATOR_REQUEST_LOCK).exists())
         releases = [path for path in self.paths['RELEASES'].iterdir() if path.is_dir()]
         self.assertEqual(len(releases), 2)
         self.assertIn(old, releases)

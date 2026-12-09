@@ -740,6 +740,9 @@ def cleanup_failed_fresh_install():
 def install():
     check_source()
     check_targets()
+    previous = ACTIVE.resolve() if ACTIVE.is_symlink() else None
+    gate_path = FILEGATOR_TMP / FILEGATOR_REQUEST_LOCK
+    had_request_gate = gate_path.exists() or gate_path.is_symlink()
     fresh = not any(path.exists() or path.is_symlink()
                     for path in (ACTIVE, RELEASES, ROUTE, MENU, COMMAND, SUDOERS, STATE,
                                  FILEGATOR_TMP))
@@ -755,6 +758,20 @@ def install():
                     print('Warning: incomplete addon installation needs review.', file=sys.stderr)
             except Exception as exc:
                 print(f'Warning: incomplete addon installation needs review: {exc}',
+                      file=sys.stderr)
+        elif (previous is not None and not had_request_gate and
+              ACTIVE.is_symlink() and ACTIVE.resolve() == previous):
+            # A pre-gate release must be able to manage its own storage after
+            # an upgrade rolls back. Leave the gate in place if any new route
+            # request still has it open or if rollback did not restore the route.
+            try:
+                check_file(ROUTE / 'index.php', '<?php\n// Managed by ' + ID + '\n',
+                           route_text(previous))
+                with file_manager_request_gate():
+                    check_file_manager_request_lock(gate_path)
+                    gate_path.unlink()
+            except Exception as exc:
+                print(f'Warning: File Manager request lock needs review after rollback: {exc}',
                       file=sys.stderr)
         raise
 
