@@ -33,7 +33,7 @@ $addLabel = $addLabels[$view] ?? 'Add resource';
 <?php if ($bulkAvailable && !$selectAllAvailable): ?><p class="muted">Select up to 20 resources at a time.</p><?php endif; ?>
 <?php if (!empty($aggregateResources['unavailable_customers'])): ?><p class="notice error">Some customer accounts require review: <?= $escape(implode(', ', $aggregateResources['unavailable_customers'])) ?></p><?php endif; ?>
 <?php if (!$total): ?><p class="muted"><?= $aggregateQuery !== '' ? 'No matching' : 'No' ?> <?= $escape(strtolower($aggregateLabels[$view] ?? 'resources')) ?> for your customers.</p><?php else: ?>
-<div class="units-table" role="table"><div class="units-table-header" role="row"><?php if ($bulkAvailable): ?><div class="units-table-cell reseller-bulk-select" role="columnheader"><?php if ($selectAllAvailable): ?><input type="checkbox" id="reseller-select-all-resources" aria-label="Select all visible resources"><?php endif; ?></div><?php endif; ?><div class="units-table-cell" role="columnheader">Name</div><div class="units-table-cell" role="columnheader">Customer</div><div class="units-table-cell" role="columnheader">Details</div></div>
+<div class="units-table" role="table"><div class="units-table-header" role="row"><?php if ($bulkAvailable): ?><div class="units-table-cell reseller-bulk-select" role="columnheader"><?php if ($selectAllAvailable): ?><input type="checkbox" id="reseller-select-all-resources" aria-label="Select all visible resources"><?php endif; ?></div><?php endif; ?><div class="units-table-cell" role="columnheader">Name</div><div class="units-table-cell" role="columnheader">Customer</div><div class="units-table-cell" role="columnheader">Details</div><div class="units-table-cell" role="columnheader"><span class="u-hidden-visually">Actions</span></div></div>
 <?php foreach (($aggregateResources['rows'] ?? []) as $row):
     if (!is_array($row) || !is_array($row['item'] ?? null)) continue;
     $customerName = (string) ($row['customer'] ?? '');
@@ -54,7 +54,36 @@ $addLabel = $addLabels[$view] ?? 'Add resource';
     }
     elseif ($view === 'backup') $parts = ['Date: ' . ($item['DATE'] ?? ''), 'Size: ' . ($item['SIZE'] ?? '')];
     if (($item['SUSPENDED'] ?? '') === 'yes') $parts[] = 'Suspended';
-?><div class="units-table-row" role="row"><?php if ($bulkAvailable): ?><div class="units-table-cell reseller-bulk-select" role="cell"><input type="checkbox" form="reseller-bulk-resources" name="selected_resources[]" value="<?= $escape(json_encode(['customer' => $customerName, 'name' => $name], JSON_THROW_ON_ERROR)) ?>" aria-label="Select <?= $escape($name) ?> for <?= $escape($customerName) ?>"></div><?php endif; ?><div class="units-table-cell units-table-heading-cell" role="cell"><a href="<?= $detailUrl ?>"><?= $escape($name) ?></a></div><div class="units-table-cell" role="cell"><a href="?customer=<?= rawurlencode($customerName) ?>"><?= $escape($customerName) ?></a></div><div class="units-table-cell" role="cell"><?= $escape(implode(' · ', $parts)) ?></div></div><?php endforeach; ?>
+    $suspended = ($item['SUSPENDED'] ?? '') === 'yes';
+    $changeAction = $view === 'cron' ? 'cron-' . ($suspended ? 'unsuspend' : 'suspend') : 'resource-change';
+?>
+<div class="units-table-row <?= $suspended ? 'disabled' : '' ?>" role="row">
+<?php if ($bulkAvailable): ?>
+<div class="units-table-cell reseller-bulk-select" role="cell"><input type="checkbox" form="reseller-bulk-resources" name="selected_resources[]" value="<?= $escape(json_encode(['customer' => $customerName, 'name' => $name], JSON_THROW_ON_ERROR)) ?>" aria-label="Select <?= $escape($name) ?> for <?= $escape($customerName) ?>"></div>
+<?php endif; ?>
+<div class="units-table-cell units-table-heading-cell" role="cell"><a href="<?= $detailUrl ?>"><?= $escape($name) ?></a></div>
+<div class="units-table-cell" role="cell"><a href="?customer=<?= rawurlencode($customerName) ?>"><?= $escape($customerName) ?></a></div>
+<div class="units-table-cell" role="cell"><?= $escape(implode(' · ', $parts)) ?></div>
+<div class="units-table-cell" role="cell"><ul class="units-table-row-actions">
+<li class="units-table-row-action"><a class="units-table-row-action-link" href="<?= $detailUrl ?>" title="Manage <?= $escape($name) ?>" aria-label="Manage <?= $escape($name) ?> for <?= $escape($customerName) ?>"><i class="fas fa-pen-to-square icon-blue" aria-hidden="true"></i><span class="u-hide-desktop">Manage</span></a></li>
+<?php if (!$readOnly && $view !== 'backup'): ?>
+<li class="units-table-row-action"><form method="post" action="?view=<?= rawurlencode($view) ?>&amp;page=<?= $escape($page) ?><?= $pageQuery ?>">
+<input type="hidden" name="token" value="<?= $escape($token) ?>">
+<input type="hidden" name="action" value="<?= $escape($changeAction) ?>">
+<input type="hidden" name="customer" value="<?= $escape($customerName) ?>">
+<?php if ($view === 'cron'): ?>
+<input type="hidden" name="job" value="<?= $escape($name) ?>">
+<?php else: ?>
+<input type="hidden" name="kind" value="<?= $escape($view) ?>">
+<input type="hidden" name="operation" value="<?= $suspended ? 'unsuspend' : 'suspend' ?>">
+<input type="hidden" name="<?= $view === 'db' ? 'database' : 'domain' ?>" value="<?= $escape($name) ?>">
+<?php endif; ?>
+<button class="units-table-row-action-link" title="<?= $suspended ? 'Restore' : 'Suspend' ?> <?= $escape($name) ?>" aria-label="<?= $suspended ? 'Restore' : 'Suspend' ?> <?= $escape($name) ?> for <?= $escape($customerName) ?>"><i class="fas <?= $suspended ? 'fa-play icon-green' : 'fa-pause icon-highlight' ?>" aria-hidden="true"></i><span class="u-hide-desktop"><?= $suspended ? 'Restore' : 'Suspend' ?></span></button>
+</form></li>
+<?php endif; ?>
+</ul></div>
+</div>
+<?php endforeach; ?>
 </div>
 <div class="units-table-footer"><p><?= $escape(min($total, $page * $pageSize + 1)) ?>–<?= $escape(min($total, ($page + 1) * $pageSize)) ?> of <?= $escape($total) ?></p>
 <?php if ($page > 0): ?><a href="?view=<?= rawurlencode($view) ?>&amp;page=<?= $escape($page - 1) ?><?= $pageQuery ?>">Previous</a><?php endif; ?>

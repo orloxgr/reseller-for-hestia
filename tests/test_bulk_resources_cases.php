@@ -131,6 +131,9 @@ verify(strpos($markup, 'id="reseller-add-customer"') !== false &&
        strpos($markup, 'value="clientb"') === false &&
        strpos($markup, 'Add WEB domain') !== false,
        'Aggregate WEB add form did not restrict the customer selector.');
+verify(strpos($markup, 'aria-label="Suspend a.example.test for clienta"') !== false &&
+       strpos($markup, 'name="domain" value="a.example.test"') !== false,
+       'Aggregate WEB row did not route its owned action.');
 $aggregateResources['rows'] = array_fill(0, 21, $aggregateResources['rows'][0]);
 $aggregateResources['total'] = 21;
 ob_start();
@@ -148,6 +151,8 @@ verify(strpos($markup, 'id="reseller-bulk-resources"') === false,
        'Aggregate backup list exposed an unsupported bulk operation.');
 verify(strpos($markup, 'Schedule backup') !== false && strpos($markup, 'name="add"') !== false,
        'Aggregate backup list lacked a customer-scoped add route.');
+verify(strpos($markup, 'aria-label="Suspend a.example.test for clienta"') === false,
+       'Aggregate backup list exposed an unsupported suspend action.');
 $view = 'cron';
 $aggregateResources['kind'] = 'cron';
 ob_start();
@@ -155,13 +160,24 @@ require __DIR__ . '/../panel/aggregate_resources.php';
 $markup = ob_get_clean();
 verify(strpos($markup, 'Add CRON job') !== false && strpos($markup, 'name="add"') === false,
        'Aggregate CRON add route did not open the customer cron page.');
+verify(strpos($markup, 'name="action" value="cron-suspend"') !== false &&
+       strpos($markup, 'name="job" value="a.example.test"') !== false,
+       'Aggregate CRON row did not use the owned job route.');
+$view = 'db';
+$aggregateResources['kind'] = 'db';
+ob_start();
+require __DIR__ . '/../panel/aggregate_resources.php';
+$markup = ob_get_clean();
+verify(strpos($markup, 'name="database" value="a.example.test"') !== false,
+       'Aggregate database row used a domain field.');
 $view = 'web';
 $readOnly = true;
 ob_start();
 require __DIR__ . '/../panel/aggregate_resources.php';
 $markup = ob_get_clean();
 verify(strpos($markup, 'id="reseller-add-customer"') === false &&
-       strpos($markup, 'id="reseller-bulk-resources"') === false,
+       strpos($markup, 'id="reseller-bulk-resources"') === false &&
+       strpos($markup, 'aria-label="Suspend a.example.test for clienta"') === false,
        'Read-only session displayed mutation controls.');
 
 echo "Bulk resource cases passed.\n";
