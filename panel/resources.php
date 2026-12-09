@@ -1,5 +1,6 @@
 <?php
 declare(strict_types=1);
+require_once __DIR__ . '/external_links.php';
 
 if (empty($resources['ok'])): ?>
 <p class="notice error"><?= $escape($resources['error'] ?? 'Customer resources are unavailable.') ?></p>
