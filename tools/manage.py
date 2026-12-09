@@ -741,7 +741,7 @@ def check_state_for_removal():
                 raise RuntimeError('Close Web Terminal sessions before uninstall.')
         finally:
             connection.close()
-    allowed_files = {MARKER, LOCK_NAME, 'state.sqlite3',
+    allowed_files = {MARKER, LOCK_NAME, '.user-lifecycle.lock', 'state.sqlite3',
                      'state.sqlite3-wal', 'state.sqlite3-shm'}
     allowed_dirs = {'uploads', 'terminals', 'database-exports'}
     for path in STATE.iterdir():

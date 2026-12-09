@@ -66,6 +66,23 @@ class AuthorizationTests(unittest.TestCase):
     def request(self, actor, action, **fields):
         return self.service.dispatch(dict(actor=actor, action=action, **fields))
 
+    @unittest.skipUnless(os.name == 'posix', 'Linux file locks required')
+    def test_native_user_lifecycle_calls_are_spaced_across_requests(self):
+        now = [1000.0]
+        sleeps = []
+        def advance(seconds):
+            sleeps.append(seconds)
+            now[0] += seconds
+        with mock.patch.object(reseller.time, 'time', side_effect=lambda: now[0]), \
+             mock.patch.object(reseller.time, 'sleep', side_effect=advance):
+            with self.service._user_lifecycle_gate():
+                self.commands.append(('v-add-user', 'one'))
+            with self.service._user_lifecycle_gate():
+                self.commands.append(('v-delete-user', 'two'))
+        self.assertEqual(self.commands, [('v-add-user', 'one'), ('v-delete-user', 'two')])
+        self.assertEqual(sleeps, [3.0])
+        self.assertTrue((self.service.state / '.user-lifecycle.lock').is_file())
+
     @unittest.skipUnless(os.name == 'posix', 'Native panel route symlinks require Linux')
     def test_native_file_manager_route_requires_customer_ownership(self):
         (self.service.hestia / 'conf').mkdir()

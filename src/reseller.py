@@ -903,13 +903,59 @@ class Service:
             raise Refused('Hestia account already exists.')
         return dict(username=username, email=email, package=package, name=name)
 
+    @contextmanager
+    def _user_lifecycle_gate(self):
+        """Space native user changes that may restart Hestia's SFTP SSH jail."""
+        if os.name != 'posix':
+            yield
+            return
+        path = self.state / '.user-lifecycle.lock'
+        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        with os.fdopen(fd, 'r+', encoding='ascii', newline='\n') as stream:
+            info = os.fstat(fd)
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or
+                    info.st_nlink != 1 or info.st_size > 80):
+                raise Refused('User lifecycle gate is unavailable.')
+            os.fchmod(fd, 0o600)
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            content = stream.read()
+            if content:
+                match = re.fullmatch(r'# Managed by reseller-for-hestia\n([0-9]{1,14}\.[0-9]{6})\n',
+                                     content)
+                if match is None:
+                    raise Refused('User lifecycle gate changed.')
+                deadline = float(match[1])
+            else:
+                deadline = 0.0
+            wait = deadline - time.time()
+            if wait > 183:
+                raise Refused('User lifecycle gate clock is out of sync.')
+            if wait > 0:
+                time.sleep(wait)
+
+            def save_deadline(value):
+                stream.seek(0)
+                stream.write(f'# Managed by reseller-for-hestia\n{value:.6f}\n')
+                stream.truncate()
+                stream.flush()
+                os.fsync(fd)
+
+            # A killed worker leaves a conservative reservation until the native
+            # command's 180-second timeout has elapsed. Normal calls shorten it.
+            save_deadline(time.time() + 183)
+            try:
+                yield
+            finally:
+                save_deadline(time.time() + 3)
+
     def _new_user(self, username, password, email, package, name):
         fields = self._new_user_input(username, password, email, package, name)
-        secret = self._secret(password)
-        try:
-            self.runner('v-add-user', username, secret, fields['email'], fields['package'], fields['name'])
-        finally:
-            Path(secret).unlink(missing_ok=True)
+        with self._user_lifecycle_gate():
+            secret = self._secret(password)
+            try:
+                self.runner('v-add-user', username, secret, fields['email'], fields['package'], fields['name'])
+            finally:
+                Path(secret).unlink(missing_ok=True)
         return self.account(username, 'user')[0]
 
     def _pending(self, username):
@@ -1060,7 +1106,8 @@ class Service:
             raise
         try:
             self._prepare_native_domain_deletion(username)
-            self.runner('v-delete-user', username)
+            with self._user_lifecycle_gate():
+                self.runner('v-delete-user', username)
             self._finish_deletion(username, actor, payload['identity'])
         except Exception as exc:
             raise Refused('Customer deletion needs administrator review before another action.') from exc

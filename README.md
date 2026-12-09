@@ -23,7 +23,7 @@ The addon checks customer ownership and package policy on each privileged reques
 Requires a local HestiaCP installation, Python 3, Git and root access. This candidate was tested with HestiaCP 1.10.10. On a test server:
 
 ```sh
-bash -o pipefail -c 'curl -fsSL https://raw.githubusercontent.com/orloxgr/reseller-for-hestia/v0.1.19/tools/bootstrap.sh | sudo sh -s -- install v0.1.19'
+bash -o pipefail -c 'curl -fsSL https://raw.githubusercontent.com/orloxgr/reseller-for-hestia/v0.1.20/tools/bootstrap.sh | sudo sh -s -- install v0.1.20'
 ```
 
 The installer checks out the specified release tag in a temporary directory, installs the addon, and removes that checkout. Review the script at the same URL before running it as root. Omitting the tag uses the latest development `main` branch. Upgrade and uninstall refuse changed addon-managed files; releases carry an inventory of their code files so unrelated content is not overwritten or removed.
@@ -35,7 +35,7 @@ Sign in to Hestia as an administrator, open **Reseller**, create a reseller and 
 ## Upgrade
 
 ```sh
-bash -o pipefail -c 'curl -fsSL https://raw.githubusercontent.com/orloxgr/reseller-for-hestia/v0.1.19/tools/bootstrap.sh | sudo sh -s -- upgrade v0.1.19'
+bash -o pipefail -c 'curl -fsSL https://raw.githubusercontent.com/orloxgr/reseller-for-hestia/v0.1.20/tools/bootstrap.sh | sudo sh -s -- upgrade v0.1.20'
 ```
 
 When upgrading from the old Files screen, the installer checks for active file jobs and cleans interrupted staging with the previous release before switching. After a successful switch, it removes that release and its custom file worker.
@@ -51,6 +51,7 @@ Uninstall removes the addon code, route, assets, menu entry, sudo rule, state an
 ## Current limits
 
 - The customer File Manager follows Hestia's administrator `FILE_MANAGER` setting and requires the installed FileGator and working local SFTP. On the tested FileGator 7.16.9 installation, an SSH server offering only an Ed25519 host key could not connect; adding a standard RSA host key resolved it.
+- When Hestia's SFTP jail is enabled, native account creation and deletion can restart SSH. The addon spaces its own account changes to avoid exhausting the default systemd restart limit; simultaneous changes made directly in Hestia or by other software remain outside its control.
 - Database SQL export requires private mount namespace support from `unshare` and `mount`.
 - Customer transfer and deletion wait for native Hestia backup tasks and addon SQL exports to finish. Transfer changes reseller access to the addon; credentials and keys already known to the previous reseller remain valid until an administrator rotates them.
 - Verify remote FTP backup uploads on hosts that confine Hestia's FTP client with AppArmor; Hestia can list a remote backup even when an upload fails.
