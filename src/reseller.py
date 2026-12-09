@@ -1525,8 +1525,8 @@ class Service:
         zone = zones.get(domain)
         if not isinstance(zone, dict):
             raise Refused('Create this customer’s DNS zone before syncing a WEB alias.')
-        if zone.get('SUSPENDED') == 'yes':
-            raise Refused('The DNS zone is suspended.')
+        if zone.get('SUSPENDED') != 'no':
+            raise Refused('The DNS zone is suspended or unavailable.')
         available = self._web_ips(username)
         address = web.get('IP')
         public = available.get(address)
@@ -1545,7 +1545,7 @@ class Service:
         if matching:
             if (len(matching) == 1 and matching[0].get('TYPE') == record_type and
                     matching[0].get('VALUE') == public and
-                    matching[0].get('SUSPENDED') != 'yes'):
+                    matching[0].get('SUSPENDED') == 'no'):
                 return None
             raise Refused('An existing DNS record for this alias needs review in the DNS tab.')
         return label, record_type, public
@@ -2811,7 +2811,7 @@ class Service:
                 dns_zone = (self._resource(username, 'dns').get(domain)
                             if self.services()['dns'] else None)
                 dns_zone_available = (isinstance(dns_zone, dict) and
-                                      dns_zone.get('SUSPENDED') != 'yes')
+                                      dns_zone.get('SUSPENDED') == 'no')
                 return dict(customer=username, kind=kind, domain=domain,
                             item=self._public_resource(kind, {domain: item})[domain],
                             dns_zone_available=dns_zone_available,
