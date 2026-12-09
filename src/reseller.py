@@ -71,7 +71,8 @@ RESOURCE_FIELDS = {
                     'ACCOUNTS', 'RATE_LIMIT', 'REJECT', 'U_DISK', 'SSL', 'LETSENCRYPT',
                     'WEBMAIL', 'WEBMAIL_ALIAS', 'U_SMTP_RELAY', 'U_SMTP_RELAY_HOST',
                     'U_SMTP_RELAY_PORT', 'U_SMTP_RELAY_USERNAME', 'SUSPENDED'),
-    'mail-accounts': ('QUOTA', 'SUSPENDED', 'ALIAS', 'FWD', 'FWD_ONLY', 'AUTOREPLY', 'U_DISK'),
+    'mail-accounts': ('QUOTA', 'SUSPENDED', 'ALIAS', 'FWD', 'FWD_ONLY', 'AUTOREPLY',
+                      'U_DISK', 'WEBMAIL'),
     'db': ('TYPE', 'HOST', 'CHARSET', 'DBUSER', 'SUSPENDED', 'U_DISK'),
     'backup': ('TYPE', 'SIZE', 'DATE', 'WEB', 'DNS', 'MAIL', 'DB', 'CRON'),
 }
