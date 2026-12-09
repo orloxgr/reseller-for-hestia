@@ -322,7 +322,46 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if ($action === 'database-sso') {
         $request['client_ip'] = (string) ($_SESSION['user_combined_ip'] ?? '');
     }
-    if ($failure === '') {
+    $bulkHandled = $action === 'bulk-customer-state';
+    if ($bulkHandled && $failure === '') {
+        $selected = $_POST['selected_customers'] ?? null;
+        $operation = $_POST['bulk_operation'] ?? null;
+        if (!is_array($selected) || !array_is_list($selected) ||
+            count($selected) < 1 || count($selected) > 20 ||
+            count(array_filter($selected, 'is_string')) !== count($selected) ||
+            count(array_unique($selected)) !== count($selected) ||
+            !in_array($operation, ['suspend', 'unsuspend'], true)) {
+            $failure = 'Select 1–20 distinct customers and an action.';
+        } else {
+            $inventory = $bridge(['actor' => $actor, 'action' => 'inventory']);
+            $owned = [];
+            if (!empty($inventory['ok']) && ($inventory['role'] ?? null) === 'reseller') {
+                foreach (($inventory['customers'] ?? []) as $row) {
+                    if (is_array($row) && ($row['status'] ?? null) === 'active' &&
+                        is_string($row['username'] ?? null)) $owned[$row['username']] = true;
+                }
+            }
+            if (!$owned || count(array_diff($selected, array_keys($owned))) > 0) {
+                $failure = 'Selected customer access changed. Refresh the list.';
+            } else {
+                $succeeded = [];
+                $failed = [];
+                foreach ($selected as $username) {
+                    $changed = $bridge(['actor' => $actor, 'action' => $operation,
+                                        'customer' => $username]);
+                    if (!empty($changed['ok']) && ($changed['customer'] ?? null) === $username) {
+                        $succeeded[] = $username;
+                    } else {
+                        $failed[] = $username;
+                    }
+                }
+                $message = count($succeeded) . (count($succeeded) === 1
+                    ? ' customer account updated.' : ' customer accounts updated.');
+                if ($failed) $failure = 'Could not update: ' . implode(', ', $failed) . '. Refresh the list.';
+            }
+        }
+    }
+    if ($failure === '' && !$bulkHandled) {
         $result = $bridge($request);
         if (!empty($result['ok'])) {
             if ($action === 'database-sso') {
@@ -533,6 +572,7 @@ if ($role === 'reseller' && $selectedCustomer !== '') {
 .reseller-user-list .reseller-main{max-width:1440px}.reseller-user-list .reseller-customer-list{border:0;padding-top:0}.reseller-customer-list .units-table-heading-cell{min-width:160px}.reseller-customer-list .units-table-heading-cell p{margin:.15rem 0 0;font-weight:400}.reseller-customer-list .reseller-customer-status{display:block;color:var(--color-text,#777)}.reseller-customer-list .units-table-cell.compact{text-align:center}.reseller-customer-list .units-table-badge{display:inline-block}.reseller-user-list .toolbar-sorting form{display:flex;align-items:center;gap:.45rem}.reseller-user-list .toolbar-sorting label{white-space:nowrap}.reseller-user-list .toolbar-sorting .form-select{min-width:110px}
 .reseller-customer-toolbar .toolbar-inner{display:flex;align-items:center;gap:1rem;flex-wrap:wrap}.reseller-customer-toolbar .toolbar-right{display:flex;align-items:center;gap:1rem;margin-left:auto;flex-wrap:wrap}.reseller-customer-toolbar .toolbar-sorting,.reseller-customer-toolbar .toolbar-search{display:block;float:none;width:auto;margin:0}.reseller-customer-toolbar .toolbar-sorting form,.reseller-customer-toolbar .toolbar-search form{display:flex;align-items:center;gap:.4rem;margin:0}.reseller-customer-toolbar .toolbar-sorting .form-select{width:125px;min-width:125px}.reseller-customer-toolbar .toolbar-search .form-control{width:190px;min-width:150px}.reseller-customer-toolbar .toolbar-input-submit{position:static;display:inline-flex;align-items:center;justify-content:center;min-width:32px;height:32px}.reseller-customer-list .units-table-heading-cell{line-height:1.35}.reseller-customer-list .units-table-heading-cell p{display:block;margin-top:.3rem}.reseller-customer-list .units-table-row-actions{align-items:center}.reseller-customer-list .units-table-row-action details{margin:0}
 .reseller-customer-list .units-table-row-action button.units-table-row-action-link{appearance:none;padding:0 10px 0 0}
+.reseller-customer-list .reseller-bulk-select{flex:0 0 38px;min-width:38px;width:38px;display:flex;align-items:center;justify-content:center}.reseller-customer-toolbar .reseller-bulk-customers{display:flex;align-items:center;gap:.35rem;margin:0}.reseller-customer-toolbar .reseller-bulk-customers .form-select{min-width:170px}.reseller-customer-toolbar .reseller-bulk-customers .button{min-width:32px;padding:.4rem}
 @media(min-width:1024px){.reseller-customer-list .units-table-row-action button.units-table-row-action-link{padding:0}}
 @media(max-width:640px){.reseller-main{margin:1rem auto}.reseller-page .top-bar-usage{display:none}.reseller-tools-nav{overflow-x:auto;scrollbar-width:thin}.reseller-tools-list{width:max-content}.reseller-tools-nav .top-bar-menu-link{width:32px;height:32px}.reseller-primary-nav .main-menu-item{min-width:92px}.reseller-primary-nav .main-menu-item-link{min-height:80px}.reseller-primary-nav .main-menu-stats{display:none}}
 .terminal-screen{height:420px;background:#10151d;padding:.5rem;overflow:hidden}.terminal-screen .xterm{height:100%;position:relative;cursor:text;user-select:none}.terminal-screen .xterm-helpers{position:absolute;top:0;z-index:5}.terminal-screen .xterm-helper-textarea{position:absolute;left:-9999em;top:0;width:0;height:0;margin:0;padding:0;border:0;opacity:0;resize:none;overflow:hidden}.terminal-screen .xterm-viewport{position:absolute;inset:0;overflow-y:scroll;background:#10151d}.terminal-screen .xterm-screen{position:relative}.terminal-screen .xterm-screen canvas{position:absolute;top:0;left:0}.terminal-screen .xterm-char-measure-element{position:absolute;left:-9999em;top:0;visibility:hidden}.terminal-screen .xterm-accessibility:not(.debug),.terminal-screen .xterm-message{position:absolute;inset:0;z-index:10;color:transparent;pointer-events:none}.terminal-screen .live-region{position:absolute;left:-9999px;width:1px;height:1px;overflow:hidden}
