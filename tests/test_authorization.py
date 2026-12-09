@@ -3226,8 +3226,8 @@ class AuthorizationTests(unittest.TestCase):
                 return json.dumps({'site.example': {'FTP_USER': 'clientone_existing'}})
             return ''
         self.service.runner = runner
-        self.service._run_with_password = lambda command, *args, password: self.commands.append(
-            (command, *args, 'secret-file'))
+        self.service._run_with_password = lambda command, *args, password, trailing=(): self.commands.append(
+            (command, *args, 'secret-file', *trailing))
         with self.assertRaises(reseller.Refused):
             self.request('resellerone', 'resource-change', customer='clienttwo', kind='web',
                          operation='ftp-add', domain='site.example', ftp_suffix='new', password='long-password-123')
@@ -3239,6 +3239,17 @@ class AuthorizationTests(unittest.TestCase):
         self.request('resellerone', 'resource-change', customer='clientone', kind='web',
                      operation='ftp-add', domain='site.example', ftp_suffix='new',
                      password='long-password-123')
+        before = len(self.commands)
+        with self.assertRaises(reseller.Refused):
+            self.request('resellerone', 'resource-change', customer='clientone', kind='web',
+                         operation='ftp-add', domain='site.example', ftp_suffix='invalid',
+                         password='long-password-123', ftp_path='/public_html/../private')
+        self.assertFalse(any(command[0] == 'v-add-web-domain-ftp'
+                             for command in self.commands[before:]))
+        with mock.patch.object(self.service, '_ftp_path', return_value='/public_html/assets'):
+            self.request('resellerone', 'resource-change', customer='clientone', kind='web',
+                         operation='ftp-add', domain='site.example', ftp_suffix='scoped',
+                         password='long-password-123', ftp_path='/public_html/assets')
         self.request('resellerone', 'resource-change', customer='clientone', kind='web',
                      operation='ftp-password', domain='site.example', ftp_user='clientone_existing',
                      password='long-password-456')
@@ -3254,6 +3265,8 @@ class AuthorizationTests(unittest.TestCase):
                      operation='ftp-delete', domain='site.example', ftp_user='clientone_existing',
                      confirm='clientone_existing')
         self.assertIn(('v-add-web-domain-ftp', 'clientone', 'site.example', 'new', 'secret-file'), self.commands)
+        self.assertIn(('v-add-web-domain-ftp', 'clientone', 'site.example', 'scoped',
+                       'secret-file', '/public_html/assets'), self.commands)
         self.assertIn(('v-change-web-domain-ftp-password', 'clientone', 'site.example',
                        'clientone_existing', 'secret-file'), self.commands)
         self.assertIn(('v-change-web-domain-ftp-path', 'clientone', 'site.example',

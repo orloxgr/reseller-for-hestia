@@ -2607,10 +2607,10 @@ class Service:
             path.chmod(0o600)
             self.runner('v-update-user-backup-exclusions', username, str(path))
 
-    def _run_with_password(self, command, *args, password):
+    def _run_with_password(self, command, *args, password, trailing=()):
         secret = self._secret(password)
         try:
-            self.runner(command, *args, secret)
+            self.runner(command, *args, secret, *trailing)
         finally:
             Path(secret).unlink(missing_ok=True)
 
@@ -3265,8 +3265,18 @@ class Service:
                     account = username + '_' + suffix
                     if len(account) > 32 or account in item.get('FTP_USER', '').split(':'):
                         raise Refused('FTP account name is unavailable.')
-                    self._run_with_password('v-add-web-domain-ftp', username, domain, suffix,
-                                            password=self._password(request))
+                    ftp_path = request.get('ftp_path', '')
+                    if not isinstance(ftp_path, str):
+                        raise Refused('Invalid FTP folder.')
+                    if ftp_path:
+                        ftp_path = self._ftp_path(actor, username, domain, ftp_path)
+                    password = self._password(request)
+                    if ftp_path:
+                        self._run_with_password('v-add-web-domain-ftp', username, domain, suffix,
+                                                password=password, trailing=(ftp_path,))
+                    else:
+                        self._run_with_password('v-add-web-domain-ftp', username, domain, suffix,
+                                                password=password)
                 else:
                     account = self._ftp_account(username, item, request.get('ftp_user'))
                     if operation == 'ftp-password':
