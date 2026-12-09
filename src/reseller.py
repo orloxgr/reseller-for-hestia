@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
-from concurrent.futures import ThreadPoolExecutor
 import gzip
 import hashlib
 import hmac
@@ -2715,64 +2714,31 @@ class Service:
         rows = []
         unavailable = []
         total = 0
-        def append_items(username, items):
-            nonlocal total
+        for owner in self.db.execute('SELECT username FROM customers WHERE reseller=? ORDER BY username',
+                                     (actor,)):
+            username = owner['username']
+            try:
+                self.customer(username, actor)
+                if kind == 'cron':
+                    # The caller holds the shared ownership-map lock. Avoid a
+                    # nested customer lock while the transfer path holds its
+                    # customer lock before taking the exclusive map lock.
+                    items = self._dispatch(dict(actor=actor, action='cron-list', customer=username))['jobs']
+                else:
+                    items = self._public_resource(kind, self._resource(username, kind))
+                # Native account changes can happen outside this addon's locks.
+                # Never return a replacement user's resources if that account
+                # appeared while the Hestia list command was running.
+                self.customer(username, actor)
+            except Refused:
+                unavailable.append(username)
+                continue
             for name, item in sorted(items.items()):
                 if query and query not in username.casefold() and query not in name.casefold():
                     continue
                 if offset <= total < offset + page_size:
                     rows.append(dict(customer=username, name=name, item=item))
                 total += 1
-
-        owners = self.db.execute('SELECT username FROM customers WHERE reseller=? ORDER BY username',
-                                 (actor,))
-        owner_count = self.db.execute('SELECT COUNT(*) FROM customers WHERE reseller=?',
-                                      (actor,)).fetchone()[0]
-        if kind in ('web', 'dns', 'mail', 'db') and owner_count >= 8:
-            # These native list commands only read customer data. Bound the
-            # number of concurrent commands and queued responses. Keep SQLite,
-            # ownership checks and result ordering on the request thread.
-            with ThreadPoolExecutor(max_workers=4) as pool:
-                while batch := owners.fetchmany(16):
-                    pending = []
-                    for owner in batch:
-                        username = owner['username']
-                        try:
-                            self.customer(username, actor)
-                        except Refused:
-                            pending.append((username, None))
-                            continue
-                        pending.append((username, pool.submit(self._resource, username, kind)))
-                    for username, future in pending:
-                        if future is None:
-                            unavailable.append(username)
-                            continue
-                        try:
-                            items = self._public_resource(kind, future.result())
-                            # Native account changes can happen outside the
-                            # addon's locks while a list command is running.
-                            self.customer(username, actor)
-                        except Refused:
-                            unavailable.append(username)
-                            continue
-                        append_items(username, items)
-        else:
-            for owner in owners:
-                username = owner['username']
-                try:
-                    self.customer(username, actor)
-                    if kind == 'cron':
-                        # The caller holds the shared ownership-map lock. Avoid a
-                        # nested customer lock while the transfer path holds its
-                        # customer lock before taking the exclusive map lock.
-                        items = self._dispatch(dict(actor=actor, action='cron-list', customer=username))['jobs']
-                    else:
-                        items = self._public_resource(kind, self._resource(username, kind))
-                    self.customer(username, actor)
-                except Refused:
-                    unavailable.append(username)
-                    continue
-                append_items(username, items)
         if kind == 'backup' and rows:
             folder = self._backup_folder()
             for row in rows:

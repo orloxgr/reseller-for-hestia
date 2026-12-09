@@ -9,7 +9,6 @@ import re
 import sqlite3
 import sys
 import tempfile
-import threading
 import time
 import types
 import unittest
@@ -262,40 +261,6 @@ class AuthorizationTests(unittest.TestCase):
         self.assertEqual(result['rows'], [])
         self.assertEqual(result['total'], 0)
         self.assertEqual(result['unavailable_customers'], ['clientone'])
-
-    def test_aggregate_resources_parallel_reads_keep_order_and_identity(self):
-        for index in range(1, 8):
-            username = f'client{index:02d}'
-            identity = f'identity-{index}'
-            self.accounts[username] = (identity, {'ROLE': 'user', 'SUSPENDED': 'no'})
-            self.service.db.execute('INSERT INTO customers VALUES (?,?,?)',
-                                    (username, 'resellerone', identity))
-        first_workers = threading.Barrier(4)
-        calls = []
-        calls_lock = threading.Lock()
-
-        def native_resources(username, kind):
-            self.assertEqual(kind, 'web')
-            self.assertNotEqual(username, 'clienttwo')
-            with calls_lock:
-                calls.append(username)
-                first = len(calls) <= 4
-            if first:
-                first_workers.wait(timeout=5)
-            if username == 'client03':
-                self.accounts[username] = ('replacement-identity',
-                                           {'ROLE': 'user', 'SUSPENDED': 'no'})
-            return {username + '.example': {'IP': '192.0.2.1'}}
-
-        with mock.patch.object(self.service, 'services', return_value={'web': True}), \
-             mock.patch.object(self.service, '_resource', side_effect=native_resources):
-            result = self.request('resellerone', 'resource-list-all', kind='web')
-        self.assertEqual(len(calls), 8)
-        self.assertEqual(result['unavailable_customers'], ['client03'])
-        self.assertEqual([row['customer'] for row in result['rows']],
-                         ['client01', 'client02', 'client04', 'client05',
-                          'client06', 'client07', 'clientone'])
-        self.assertEqual(result['total'], 7)
 
     def test_aggregate_resources_can_reach_items_after_page_1000(self):
         items = {f'site-{index:05d}.test': {'IP': '192.0.2.1'}
