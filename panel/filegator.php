@@ -92,6 +92,7 @@ $config['frontend_config']['app_name'] = 'File Manager - Hestia Control Panel';
 $config['frontend_config']['logo'] = '/images/logo.svg';
 $config['frontend_config']['guest_redirection'] =
     '/plugins/reseller/?customer=' . rawurlencode($filegatorCustomer);
+$resellerReturnUrl = $config['frontend_config']['guest_redirection'];
 // Keep the native FileGator Exit link visible on the right at narrow widths.
 // FileGator's mobile burger puts it in a dropdown that can appear empty when
 // the panel is shown in a narrow side window.
@@ -116,6 +117,34 @@ $viewConfig['add_to_head'] = (string) ($viewConfig['add_to_head'] ?? '') . '
     nav.navbar .navbar-end .navbar-item.profile { display: none !important; }
 }
 </style>';
+// FileGator's built-in Exit invokes its logout API before navigating. That
+// can leave the reseller on Hestia's login page, and the Vue link has no href.
+// Turn only this addon route's Exit into a direct, keyboard-accessible link.
+$viewConfig['add_to_body'] = (string) ($viewConfig['add_to_body'] ?? '') .
+    '<script>
+(function () {
+    "use strict";
+    var destination = ' . json_encode($resellerReturnUrl,
+        JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_THROW_ON_ERROR) . ';
+    function wireExit() {
+        var link = document.querySelector("nav.navbar .navbar-item.logout");
+        if (link && link.getAttribute("href") !== destination) {
+            link.setAttribute("href", destination);
+            link.setAttribute("aria-label", "Exit to Control Panel");
+        }
+    }
+    document.addEventListener("click", function (event) {
+        var link = event.target.closest("nav.navbar .navbar-item.logout");
+        if (!link) return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        window.location.assign(destination);
+    }, true);
+    var observer = new MutationObserver(wireExit);
+    observer.observe(document.body, { childList: true, subtree: true });
+    wireExit();
+}());
+</script>';
 $config['services']['Filegator\\Services\\Auth\\AuthInterface'] = [
     'handler' => '\\ResellerFilegatorAuth',
     'config' => [

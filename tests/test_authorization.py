@@ -612,6 +612,56 @@ class AuthorizationTests(unittest.TestCase):
         self.assertEqual(self.service.db.execute(
             'SELECT COUNT(*) FROM archive_jobs WHERE customer=?', ('clientone',)).fetchone()[0], 1)
 
+    def test_transfer_waits_for_customer_native_backup_queue(self):
+        queue = self.service.hestia / 'data/queue/backup.pipe'
+        queue.parent.mkdir(parents=True)
+        native_bin = (self.service.hestia / 'bin').as_posix()
+        self.request('admin', 'update-reseller', reseller='resellertwo',
+                     allowed_packages=['basic', 'premium'], max_users=2)
+        for line in (
+            f"nice -n 19 ionice -c 3 {native_bin}/v-restore-user clientone "
+            "archive.tar '' '' '' '' '' '' yes >> /tmp/restore.log 2>&1\n",
+            f"{native_bin}/v-restore-web-domain-restic 'clientone' "
+            f"'{'a' * 64}' 'site.example' 'yes' >> /tmp/restore.log 2>&1\n",
+            f"{native_bin}/v-download-backup clientone archive.tar 2>&1\n",
+        ):
+            with self.subTest(line=line):
+                queue.write_text(line)
+                with self.assertRaisesRegex(reseller.Refused, 'queued Hestia backup'):
+                    self.request('admin', 'transfer-customer', customer='clientone',
+                                 reseller='resellerone', destination='resellertwo')
+                owner = self.service.db.execute(
+                    'SELECT reseller FROM customers WHERE username=?', ('clientone',)).fetchone()[0]
+                self.assertEqual(owner, 'resellerone')
+        queue.write_text(f'{native_bin}/v-backup-user clienttwo yes >> /tmp/backup.log 2>&1\n')
+        self.request('admin', 'transfer-customer', customer='clientone',
+                     reseller='resellerone', destination='resellertwo')
+        self.assertEqual(self.service.db.execute(
+            'SELECT reseller FROM customers WHERE username=?', ('clientone',)).fetchone()[0],
+            'resellertwo')
+
+    def test_foreign_backup_change_does_not_create_customer_lock(self):
+        with self.assertRaises(reseller.Refused):
+            self.request('resellertwo', 'resource-change', customer='clientone',
+                         kind='backup', operation='create')
+        self.assertFalse((self.service.state / 'customer-change-clientone.lock').exists())
+
+    @unittest.skipUnless(os.name == 'posix' and os.geteuid() == 0,
+                         'Customer change locks require root on Linux')
+    def test_customer_backup_lock_blocks_concurrent_transfer(self):
+        other = reseller.Service(hestia=self.service.hestia, state=self.service.state,
+                                 runner=self.service.runner, identity=self.service.identity)
+        other.connect()
+        self.addCleanup(other.db.close)
+        with self.service._customer_change_lock('clientone'):
+            with self.assertRaisesRegex(reseller.Refused, 'still running'):
+                other.dispatch(dict(actor='admin', action='transfer-customer',
+                                    customer='clientone', reseller='resellerone',
+                                    destination='resellertwo'))
+        owner = self.service.db.execute(
+            'SELECT reseller FROM customers WHERE username=?', ('clientone',)).fetchone()[0]
+        self.assertEqual(owner, 'resellerone')
+
     def test_unapproved_package_is_refused_before_hestia_command(self):
         with self.assertRaises(reseller.Refused):
             self.request('resellerone', 'change-package', customer='clientone', package='premium')
