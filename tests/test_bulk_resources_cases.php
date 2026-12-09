@@ -137,7 +137,34 @@ verify($result['message'] === '1 resource updated.' &&
 
 $calls = [];
 $result = reseller_bulk_resources(['view' => 'backup'], $form, 'seller', $bridge);
-verify($result['failure'] !== '' && !$calls, 'Unsupported bulk action reached the backend.');
+verify($result['failure'] !== '' && !$calls, 'Backup suspend reached the backend.');
+$backupA = 'clienta.2026-12-09_12-00-00.tar';
+$backupB = 'clientb.2026-12-09_12-00-01.tar';
+$rows = [
+    ['customer' => 'clienta', 'name' => $backupA, 'item' => ['TYPE' => 'local']],
+    ['customer' => 'clientb', 'name' => $backupB, 'item' => ['TYPE' => 'b2']],
+];
+$backupForm = ['bulk_operation' => 'delete', 'confirm_bulk_delete' => 'DELETE 2',
+               'selected_resources' => [selection('clienta', $backupA),
+                                        selection('clientb', $backupB)]];
+$result = reseller_bulk_resources(['view' => 'backup'], $backupForm, 'seller', $bridge);
+verify($result['failure'] === '' && $result['message'] === '2 resources deleted.' &&
+       count($calls) === 3 && $calls[1]['backup'] === $backupA &&
+       $calls[2]['backup'] === $backupB && $calls[1]['confirm'] === $backupA &&
+       $calls[2]['confirm'] === $backupB && !isset($calls[1]['domain']),
+       'Confirmed backup deletion did not use the owned native backup route.');
+$calls = [];
+$backupForm['selected_resources'][] = selection('foreign', 'foreign.2026-12-09_12-00-02.tar');
+$backupForm['confirm_bulk_delete'] = 'DELETE 3';
+$result = reseller_bulk_resources(['view' => 'backup'], $backupForm, 'seller', $bridge);
+verify($result['failure'] !== '' && count($calls) === 1,
+       'Mixed foreign backup selection changed an owned backup.');
+$calls = [];
+$backupForm['selected_resources'] = [selection('clienta', $backupB)];
+$backupForm['confirm_bulk_delete'] = 'DELETE 1';
+$result = reseller_bulk_resources(['view' => 'backup'], $backupForm, 'seller', $bridge);
+verify($result['failure'] !== '' && !$calls,
+       'Backup name with another customer prefix reached the backend.');
 
 $calls = [];
 $result = reseller_bulk_resources(['view' => 'web', 'q' => "bad\nquery"], $form, 'seller', $bridge);
@@ -195,8 +222,13 @@ $aggregateResources['rows'] = [[
 ob_start();
 require __DIR__ . '/../panel/aggregate_resources.php';
 $markup = ob_get_clean();
-verify(strpos($markup, 'id="reseller-bulk-resources"') === false,
-       'Aggregate backup list exposed an unsupported bulk operation.');
+verify(strpos($markup, 'id="reseller-bulk-resources"') !== false &&
+       strpos($markup, 'name="selected_resources[]"') !== false &&
+       strpos($markup, 'name="confirm_bulk_delete"') !== false &&
+       strpos($markup, '<option value="delete">Delete permanently</option>') !== false &&
+       strpos($markup, '<option value="suspend">') === false &&
+       strpos($markup, '<option value="unsuspend">') === false,
+       'Aggregate backup list did not offer deletion-only bulk controls.');
 verify(strpos($markup, 'Schedule backup') !== false && strpos($markup, 'name="add"') !== false,
        'Aggregate backup list lacked a customer-scoped add route.');
 verify(strpos($markup, 'aria-label="Suspend clienta.2026-12-09_12-00-00.tar for clienta"') === false,
@@ -229,6 +261,7 @@ ob_start();
 require __DIR__ . '/../panel/aggregate_resources.php';
 $markup = ob_get_clean();
 verify(strpos($markup, 'aria-label="Download clienta.2026-12-09_12-00-00.tar for clienta"') !== false &&
+       strpos($markup, 'id="reseller-bulk-resources"') === false &&
        strpos($markup, 'name="operation" value="restore"') === false &&
        strpos($markup, 'name="operation" value="delete"') === false,
        'Read-only backup row displayed a mutation or hid its download.');
