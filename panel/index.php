@@ -278,6 +278,7 @@ $message = '';
 $failure = '';
 $twofaSetup = null;
 $apiSecret = null;
+$certificateSecret = null;
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if ($readOnly || !$validToken($_POST['token'] ?? null)) {
         http_response_code(403);
@@ -295,7 +296,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $request = ['actor' => $actor, 'action' => $action];
     foreach (['reseller', 'customer', 'username', 'resolution', 'password', 'email', 'panel_package', 'name', 'package', 'language', 'theme', 'confirm', 'target_folder', 'create_dns', 'create_mail', 'sync_dns', 'dnssec', 'antispam', 'antivirus', 'dkim', 'reject', 'relay_enabled',
               'job', 'minute', 'hour', 'day', 'month', 'weekday', 'command', 'kind', 'operation',
-              'domain', 'app', 'ip', 'ns1', 'ns2', 'ns3', 'ns4', 'ns5', 'ns6', 'ns7', 'ns8', 'template', 'ttl', 'soa', 'exp', 'status', 'alias', 'forward', 'redirect', 'http_code', 'log_type', 'record', 'record_type', 'value', 'priority', 'record_id', 'target_domain', 'subdirectory',
+              'domain', 'app', 'ip', 'ns1', 'ns2', 'ns3', 'ns4', 'ns5', 'ns6', 'ns7', 'ns8', 'template', 'ttl', 'soa', 'exp', 'status', 'alias', 'forward', 'redirect', 'http_code', 'log_type', 'record', 'record_type', 'value', 'priority', 'record_id', 'new_record_id', 'target_domain', 'subdirectory',
               'account', 'quota', 'aliases', 'forwards', 'discard_all', 'forward_only', 'database', 'dbuser', 'backup', 'snapshot', 'component', 'object', 'notification_id', 'exclude_web', 'exclude_dns', 'exclude_mail', 'exclude_db', 'exclude_cron', 'exclude_user', 'ftp_suffix', 'ftp_user', 'ftp_path', 'stats_user', 'ssh_key', 'key_id',
               'destination', 'path', 'content', 'mode', 'message', 'certificate', 'private_key', 'ca_certificate', 'webmail', 'key_algo', 'relay_host', 'relay_port', 'relay_user', 'relay_password', 'db_target', 'charset', 'stats_system', 'fastcgi_duration', 'enabled', 'login_ips', 'access_key', 'api_comment', 'proxy_extensions', 'selector', 'sort_order'] as $field) {
         if (isset($_POST[$field]) && is_string($_POST[$field])) $request[$field] = $_POST[$field];
@@ -450,6 +451,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 ($result['customer'] ?? null) === ($_GET['customer'] ?? null) &&
                 is_array($result['api_secret'] ?? null)) {
                 $apiSecret = $result['api_secret'];
+            }
+            if ($action === 'certificate-show' &&
+                ($result['customer'] ?? null) === ($_GET['customer'] ?? null) &&
+                ($result['domain'] ?? null) === ($_GET['domain'] ?? null) &&
+                ($result['kind'] ?? null) === ($request['kind'] ?? null) &&
+                ($_GET['view'] ?? null) === (($request['kind'] ?? '') === 'web' ? 'web-domain' : 'mail-domain') &&
+                is_array($result['certificate_secret'] ?? null)) {
+                $certificateSecret = $result['certificate_secret'];
             }
         }
         else $failure = (string) ($result['error'] ?? 'Operation refused.');

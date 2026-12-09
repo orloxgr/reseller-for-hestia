@@ -37,6 +37,7 @@ $webmailUrl = ($item['SUSPENDED'] ?? '') !== 'yes'
 <?php endif; ?>
 </section>
 <section><h2>Mail TLS certificate</h2>
+<?php $certificateKind = 'mail'; require __DIR__ . '/certificate.php'; ?>
 <?php if (($item['SSL'] ?? '') !== 'yes'): ?>
 <details><summary>Issue a Let's Encrypt certificate</summary><p>Public DNS and HTTP access for the mail host must reach this Hestia server.</p><form method="post" action="<?= $url ?>"><input type="hidden" name="token" value="<?= $escape($token) ?>"><input type="hidden" name="action" value="resource-change"><input type="hidden" name="kind" value="mail"><input type="hidden" name="operation" value="letsencrypt-enable"><input type="hidden" name="customer" value="<?= $escape($selectedCustomer) ?>"><input type="hidden" name="domain" value="<?= $escape($domain) ?>"><label class="form-label">Key type<select class="form-select" name="key_algo"><option value="ecdsa-256">ECDSA 256</option><option value="ecdsa-384">ECDSA 384</option><option value="rsa">RSA</option></select></label><button class="button" <?= $readOnly ? 'disabled' : '' ?>>Issue certificate</button></form></details>
 <?php endif; ?>

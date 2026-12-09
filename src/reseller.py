@@ -1712,6 +1712,33 @@ class Service:
             raise Refused('Web domain details are unavailable.')
         return data[domain]
 
+    def _certificate_details(self, username, domain, kind, reveal=False):
+        if kind not in ('web', 'mail'):
+            raise Refused('Unknown certificate service.')
+        self._resource(username, kind, domain)
+        data = self._json_cli('v-list-' + kind + '-domain-ssl', username, domain).get(domain)
+        if not isinstance(data, dict):
+            raise Refused('Hestia certificate details are unavailable.')
+        metadata = {}
+        for field in ('SUBJECT', 'ALIASES', 'NOT_BEFORE', 'NOT_AFTER',
+                      'SIGNATURE', 'PUB_KEY', 'ISSUER'):
+            value = data.get(field, '')
+            if not isinstance(value, str) or len(value) > 4096 or any(ord(char) < 32 for char in value):
+                raise Refused('Hestia certificate details are invalid.')
+            metadata[field] = value
+        if not reveal:
+            return metadata
+        pem = {}
+        for field in ('CRT', 'KEY', 'CA'):
+            value = data.get(field, '')
+            if (not isinstance(value, str) or len(value) > 65536 or
+                any(ord(char) < 32 and char not in '\r\n' for char in value)):
+                raise Refused('Hestia certificate data is invalid.')
+            pem[field] = value
+        if not pem['CRT'] or not pem['KEY']:
+            raise Refused('Hestia certificate and private key are unavailable.')
+        return dict(metadata=metadata, pem=pem)
+
     def _web_ips(self, username, *, include_owners=False):
         data = self._json_cli('v-list-user-ips', username)
         if len(data) > 128:
@@ -2753,6 +2780,18 @@ class Service:
         kind = request.get('kind')
         if not isinstance(kind, str) or not (1 <= len(kind) <= 64):
             raise Refused('Unknown customer service.')
+        if action == 'certificate-show':
+            if kind not in ('web', 'mail') or not self.services().get(kind):
+                raise Refused('Certificate service is unavailable.')
+            domain = self._domain(request.get('domain'))
+            item = (self._web_domain(username, domain) if kind == 'web'
+                    else self._mail_domain(username, domain))
+            if item.get('SSL') != 'yes':
+                raise Refused('This domain has no installed certificate.')
+            certificate = self._certificate_details(username, domain, kind, reveal=True)
+            self.customer(username, actor)
+            return dict(customer=username, kind=kind, domain=domain,
+                        certificate_secret=certificate)
         if action == 'resource-list':
             if kind in CUSTOMER_FEEDS:
                 page = request.get('page', 0)
@@ -2829,6 +2868,13 @@ class Service:
             if kind == 'web-domain':
                 domain = self._domain(request.get('domain'))
                 item = self._web_domain(username, domain)
+                certificate_metadata = None
+                certificate_error = ''
+                if item.get('SSL') == 'yes':
+                    try:
+                        certificate_metadata = self._certificate_details(username, domain, 'web')
+                    except Refused:
+                        certificate_error = 'Hestia certificate details are unavailable.'
                 templates_editable = self._user_policy_enabled('POLICY_USER_EDIT_WEB_TEMPLATES')
                 dns_zone = (self._resource(username, 'dns').get(domain)
                             if self.services()['dns'] else None)
@@ -2836,6 +2882,8 @@ class Service:
                                       dns_zone.get('SUSPENDED') == 'no')
                 return dict(customer=username, kind=kind, domain=domain,
                             item=self._public_resource(kind, {domain: item})[domain],
+                            certificate_metadata=certificate_metadata,
+                            certificate_error=certificate_error,
                             dns_zone_available=dns_zone_available,
                             stats_options=self._stats_options(),
                             fastcgi_available=self._fastcgi_available(),
@@ -2918,8 +2966,17 @@ class Service:
             if kind == 'mail-domain':
                 domain = self._domain(request.get('domain'))
                 item = self._mail_domain(username, domain)
+                certificate_metadata = None
+                certificate_error = ''
+                if item.get('SSL') == 'yes':
+                    try:
+                        certificate_metadata = self._certificate_details(username, domain, 'mail')
+                    except Refused:
+                        certificate_error = 'Hestia certificate details are unavailable.'
                 return dict(customer=username, kind=kind, domain=domain,
                             item=self._public_resource(kind, {domain: item})[domain],
+                            certificate_metadata=certificate_metadata,
+                            certificate_error=certificate_error,
                             protection_available=self._mail_protection_available(),
                             webmail_options=self._webmail_options())
             if kind == 'mail-dns':
@@ -3454,6 +3511,15 @@ class Service:
                     args = (username, domain, record_id, name, record_type, value, priority)
                     self.runner('v-change-dns-record', *args,
                                 *(('', ttl) if ttl else ()))
+            elif operation == 'id-change':
+                record_id = self._field(request, 'record_id', re.compile(r'^[1-9][0-9]{0,8}$'))
+                new_id = self._field(request, 'new_record_id', re.compile(r'^[1-9][0-9]{0,8}$'))
+                records = self._json_cli('v-list-dns-records', username, domain)
+                if record_id not in records:
+                    raise Refused('DNS record does not belong to this domain.')
+                if new_id in records:
+                    raise Refused('New DNS record ID is already in use.')
+                self.runner('v-change-dns-record-id', username, domain, record_id, new_id)
             elif operation in ('delete', 'suspend', 'unsuspend'):
                 record_id = self._field(request, 'record_id', re.compile(r'^[1-9][0-9]{0,8}$'))
                 records = self._json_cli('v-list-dns-records', username, domain)
@@ -4811,7 +4877,7 @@ class Service:
             'transfer-customer', 'delete-customer', 'file-manager-open',
             'change-package', 'suspend', 'unsuspend',
             'database-sso', 'database-export-start', 'database-exports',
-            'account-view', 'account-change',
+            'account-view', 'account-change', 'certificate-show',
             'terminal-status', 'terminal-open', 'terminal-read', 'terminal-write',
             'terminal-resize', 'terminal-close',
             'api-list', 'api-create', 'api-show', 'api-delete',
@@ -4976,7 +5042,7 @@ class Service:
         if action in ('terminal-status', 'terminal-open', 'terminal-read', 'terminal-write',
                       'terminal-resize', 'terminal-close'):
             return self.terminal(actor, request)
-        if action in ('resource-list', 'resource-change'):
+        if action in ('resource-list', 'resource-change', 'certificate-show'):
             return self.resources(actor, request)
         if action == 'resource-list-all':
             return self.aggregate_resources(actor, request)

@@ -37,6 +37,7 @@ $statsUrl = reseller_for_hestia_stats_url($domain, $item['STATS'] ?? '', $item['
 <?php if (!empty($item['CUSTOM_DOCROOT'])): ?><form method="post" action="<?= $url ?>"><input type="hidden" name="token" value="<?= $escape($token) ?>"><input type="hidden" name="action" value="resource-change"><input type="hidden" name="kind" value="web"><input type="hidden" name="operation" value="docroot-reset"><input type="hidden" name="customer" value="<?= $escape($selectedCustomer) ?>"><input type="hidden" name="domain" value="<?= $escape($domain) ?>"><button class="button" <?= $readOnly ? 'disabled' : '' ?>>Restore default document root</button></form><?php endif; ?>
 </section>
 <section><h2>HTTPS certificate</h2>
+<?php $certificateKind = 'web'; require __DIR__ . '/certificate.php'; ?>
 <?php if (($item['SSL'] ?? '') !== 'yes'): ?>
 <details><summary>Issue a Let's Encrypt certificate</summary>
 <p>Public DNS and HTTP access must reach this Hestia server for the domain and every selected alias.</p>
