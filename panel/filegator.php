@@ -93,26 +93,23 @@ $config['frontend_config']['logo'] = '/images/logo.svg';
 $config['frontend_config']['guest_redirection'] =
     '/plugins/reseller/?customer=' . rawurlencode($filegatorCustomer);
 $resellerReturnUrl = $config['frontend_config']['guest_redirection'];
-// Keep the native FileGator Exit link visible on the right at narrow widths.
-// FileGator's mobile burger puts it in a dropdown that can appear empty when
-// the panel is shown in a narrow side window.
+// Keep FileGator's native Exit link at the top right at every viewport width.
+// Its mobile burger can hide the link in an empty-looking dropdown.
 $viewConfig =& $config['services']['Filegator\\Services\\View\\ViewInterface']['config'];
 $viewConfig['add_to_head'] = (string) ($viewConfig['add_to_head'] ?? '') . '
 <style>
-@media screen and (max-width: 1023.99px) {
-    nav.navbar { display: flex; align-items: center; }
-    nav.navbar .navbar-burger { display: none !important; }
-    nav.navbar .navbar-menu {
-        display: flex !important;
-        flex-grow: 1;
-        align-items: stretch;
-        padding: 0 !important;
-        background: transparent !important;
-        box-shadow: none !important;
-    }
-    nav.navbar .navbar-end { display: flex !important; margin-left: auto; }
-    nav.navbar .navbar-end .navbar-item { display: flex; align-items: center; white-space: nowrap; }
+nav.navbar { display: flex; align-items: center; }
+nav.navbar .navbar-burger { display: none !important; }
+nav.navbar .navbar-menu {
+    display: flex !important;
+    flex-grow: 1;
+    align-items: stretch;
+    padding: 0 !important;
+    background: transparent !important;
+    box-shadow: none !important;
 }
+nav.navbar .navbar-end { display: flex !important; margin-left: auto; }
+nav.navbar .navbar-end .navbar-item { display: flex; align-items: center; white-space: nowrap; }
 @media screen and (max-width: 600px) {
     nav.navbar .navbar-end .navbar-item.profile { display: none !important; }
 }
