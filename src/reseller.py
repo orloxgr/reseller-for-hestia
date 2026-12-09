@@ -1722,6 +1722,28 @@ class Service:
             os.close(fd)
 
     @contextmanager
+    def _ownership_map_lock(self, exclusive=False):
+        """Keep a multi-customer read stable without locking unrelated writes."""
+        if os.name != 'posix':
+            yield
+            return
+        path = self.state / '.ownership-map.lock'
+        fd = os.open(path, os.O_RDONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        try:
+            info = os.fstat(fd)
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or
+                    info.st_nlink != 1 or info.st_size != 0):
+                raise Refused('Customer ownership lock is unavailable.')
+            os.fchmod(fd, 0o600)
+            try:
+                fcntl.flock(fd, (fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH) | fcntl.LOCK_NB)
+            except BlockingIOError as exc:
+                raise Refused('Customer ownership is busy.') from exc
+            yield
+        finally:
+            os.close(fd)
+
+    @contextmanager
     def _file_manager_request_gate(self):
         """Prevent a FileGator request from outliving ownership or suspension."""
         if os.name != 'posix':
@@ -2647,9 +2669,9 @@ class Service:
             try:
                 self.customer(username, actor)
                 if kind == 'cron':
-                    # The caller holds a database ownership snapshot. Avoid
-                    # taking a customer lock inside it: a transfer may already
-                    # hold that lock while waiting for the database writer.
+                    # The caller holds the shared ownership-map lock. Avoid a
+                    # nested customer lock while the transfer path holds its
+                    # customer lock before taking the exclusive map lock.
                     items = self._dispatch(dict(actor=actor, action='cron-list', customer=username))['jobs']
                 else:
                     items = self._public_resource(kind, self._resource(username, kind))
@@ -4615,20 +4637,15 @@ class Service:
                 if action in ('transfer-customer', 'delete-customer',
                               'change-package', 'suspend'):
                     with self._file_manager_request_gate():
+                        if action == 'transfer-customer':
+                            with self._ownership_map_lock(exclusive=True):
+                                return self._dispatch(request)
                         return self._dispatch(request)
                 return self._dispatch(request)
         if isinstance(request, dict) and action in ('inventory', 'resource-list-all'):
-            # These responses contain data from several customers. Keep the
-            # ownership mapping stable until all native reads have completed.
-            # Transfers also take an IMMEDIATE transaction before changing it.
-            self.db.execute('BEGIN IMMEDIATE')
-            try:
-                response = self._dispatch(request)
-                self.db.execute('COMMIT')
-                return response
-            except Exception:
-                self.db.execute('ROLLBACK')
-                raise
+            # Transfers take the exclusive side before changing a relation.
+            with self._ownership_map_lock():
+                return self._dispatch(request)
         return self._dispatch(request)
 
     def _dispatch(self, request):

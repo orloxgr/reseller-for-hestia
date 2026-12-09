@@ -1,6 +1,7 @@
 """Ownership cannot change while a reseller response is being assembled."""
 
 import importlib.util
+from contextlib import nullcontext
 import os
 from pathlib import Path
 import select
@@ -20,7 +21,7 @@ spec.loader.exec_module(reseller)
 
 
 @unittest.skipUnless(os.name == 'posix' and os.geteuid() == 0,
-                     'Cross-process customer and SQLite locks require root on Linux')
+                     'Cross-process ownership locks require root on Linux')
 class OwnershipReadRaceTests(unittest.TestCase):
     def _blocked_request(self, root, request, method):
         ready_read, ready_write = os.pipe()
@@ -32,8 +33,10 @@ class OwnershipReadRaceTests(unittest.TestCase):
             try:
                 service = reseller.Service(state=root / 'state')
                 service.connect()
-                service.actor = lambda _actor: ('reseller', {})
+                service.actor = lambda _actor: (
+                    'admin' if request['action'] == 'transfer-customer' else 'reseller', {})
                 service.customer = lambda _customer, _actor: {}
+                service._file_manager_request_gate = nullcontext
 
                 def blocked(*_args):
                     os.write(ready_write, b'R')
@@ -82,29 +85,50 @@ class OwnershipReadRaceTests(unittest.TestCase):
             with contender._customer_change_lock('client'):
                 pass
 
-    def test_inventory_read_blocks_ownership_database_change(self):
+    def test_multi_customer_reads_block_transfer_without_blocking_other_writes(self):
+        for action, method in (('inventory', 'inventory'),
+                               ('resource-list-all', 'aggregate_resources')):
+            with self.subTest(action=action), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                child, release = self._blocked_request(
+                    root, dict(actor='seller', action=action), method)
+                contender = reseller.Service(state=root / 'state')
+                try:
+                    with self.assertRaisesRegex(reseller.Refused, 'Customer ownership is busy'):
+                        with contender._ownership_map_lock(exclusive=True):
+                            pass
+                    connection = sqlite3.connect(root / 'state/state.sqlite3', timeout=0)
+                    try:
+                        connection.execute('BEGIN IMMEDIATE')
+                        connection.execute('ROLLBACK')
+                    finally:
+                        connection.close()
+                finally:
+                    os.write(release, b'G')
+                    os.close(release)
+                    _, status = os.waitpid(child, 0)
+                self.assertEqual(os.waitstatus_to_exitcode(status), 0)
+                with contender._ownership_map_lock(exclusive=True):
+                    pass
+
+    def test_transfer_blocks_new_multi_customer_read(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             child, release = self._blocked_request(
-                root, dict(actor='seller', action='inventory'), 'inventory')
+                root, dict(actor='admin', action='transfer-customer', customer='client'),
+                '_dispatch')
+            contender = reseller.Service(state=root / 'state')
             try:
-                connection = sqlite3.connect(root / 'state/state.sqlite3', timeout=0)
-                try:
-                    with self.assertRaisesRegex(sqlite3.OperationalError, 'locked'):
-                        connection.execute('BEGIN IMMEDIATE')
-                finally:
-                    connection.close()
+                with self.assertRaisesRegex(reseller.Refused, 'Customer ownership is busy'):
+                    with contender._ownership_map_lock():
+                        pass
             finally:
                 os.write(release, b'G')
                 os.close(release)
                 _, status = os.waitpid(child, 0)
             self.assertEqual(os.waitstatus_to_exitcode(status), 0)
-            connection = sqlite3.connect(root / 'state/state.sqlite3', timeout=0)
-            try:
-                connection.execute('BEGIN IMMEDIATE')
-                connection.execute('ROLLBACK')
-            finally:
-                connection.close()
+            with contender._ownership_map_lock():
+                pass
 
 
 if __name__ == '__main__':
