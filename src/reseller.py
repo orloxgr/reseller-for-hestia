@@ -66,12 +66,13 @@ RESOURCE_FIELDS = {
     'dns': ('IP', 'RECORDS', 'SUSPENDED'),
     'dns-domain': ('IP', 'TPL', 'TTL', 'EXP', 'SOA', 'SERIAL', 'DNSSEC', 'RECORDS', 'SUSPENDED'),
     'dns-records': ('RECORD', 'TYPE', 'VALUE', 'PRIORITY', 'TTL', 'SUSPENDED'),
-    'mail': ('ACCOUNTS', 'SUSPENDED', 'U_DISK'),
+    'mail': ('ACCOUNTS', 'SUSPENDED', 'U_DISK', 'WEBMAIL'),
     'mail-domain': ('ANTIVIRUS', 'ANTISPAM', 'DKIM', 'DKIM_SELECTOR', 'CATCHALL',
                     'ACCOUNTS', 'RATE_LIMIT', 'REJECT', 'U_DISK', 'SSL', 'LETSENCRYPT',
                     'WEBMAIL', 'WEBMAIL_ALIAS', 'U_SMTP_RELAY', 'U_SMTP_RELAY_HOST',
                     'U_SMTP_RELAY_PORT', 'U_SMTP_RELAY_USERNAME', 'SUSPENDED'),
-    'mail-accounts': ('QUOTA', 'SUSPENDED', 'ALIAS', 'FWD', 'FWD_ONLY', 'AUTOREPLY', 'U_DISK'),
+    'mail-accounts': ('QUOTA', 'SUSPENDED', 'ALIAS', 'FWD', 'FWD_ONLY', 'AUTOREPLY',
+                      'U_DISK', 'WEBMAIL'),
     'db': ('TYPE', 'HOST', 'CHARSET', 'DBUSER', 'SUSPENDED', 'U_DISK'),
     'backup': ('TYPE', 'SIZE', 'DATE', 'WEB', 'DNS', 'MAIL', 'DB', 'CRON'),
 }
@@ -2898,9 +2899,11 @@ class Service:
                             raise Refused('Mail auto-reply message is too long to edit here.')
                     return dict(customer=username, kind=kind, selected_account=selected,
                                 accounts=self._public_resource(kind, {selected: account_item}),
+                                webmail_client=mail_domain.get('WEBMAIL', ''),
                                 autoreply_message=message)
                 return dict(customer=username, kind=kind,
-                            accounts=self._public_resource(kind, accounts))
+                            accounts=self._public_resource(kind, accounts),
+                            webmail_client=mail_domain.get('WEBMAIL', ''))
             if kind == 'mail-domain':
                 domain = self._domain(request.get('domain'))
                 item = self._mail_domain(username, domain)

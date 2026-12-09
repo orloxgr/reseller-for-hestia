@@ -1,5 +1,6 @@
 <?php
 declare(strict_types=1);
+require_once __DIR__ . '/external_links.php';
 
 if (empty($resources['ok']) || !is_array($resources['item'] ?? null)):
 ?>
@@ -7,8 +8,12 @@ if (empty($resources['ok']) || !is_array($resources['item'] ?? null)):
 <?php return; endif;
 $item = $resources['item'];
 $url = '?customer=' . rawurlencode($selectedCustomer) . '&amp;view=mail-domain&amp;domain=' . rawurlencode($domain);
+$webmailUrl = ($item['SUSPENDED'] ?? '') !== 'yes'
+    ? reseller_for_hestia_webmail_url(
+        $domain, $item['WEBMAIL'] ?? '', $_SESSION['WEBMAIL_ALIAS'] ?? '') : null;
 ?>
 <section><p><a href="?customer=<?= rawurlencode($selectedCustomer) ?>&amp;view=mail">Back to MAIL domains</a> · <a href="?customer=<?= rawurlencode($selectedCustomer) ?>&amp;view=mail-accounts&amp;domain=<?= rawurlencode($domain) ?>">Manage accounts</a> · <a href="?customer=<?= rawurlencode($selectedCustomer) ?>&amp;view=mail-dns&amp;domain=<?= rawurlencode($domain) ?>">DNS records</a></p>
+<?php if ($webmailUrl !== null): ?><p><a href="<?= $escape($webmailUrl) ?>" target="_blank" rel="noopener noreferrer">Open Webmail</a></p><?php endif; ?>
 <h2><?= $escape($domain) ?></h2>
 <div class="units-table" role="table">
 <?php foreach (['ACCOUNTS' => 'Accounts', 'U_DISK' => 'Disk used', 'ANTISPAM' => 'Antispam',

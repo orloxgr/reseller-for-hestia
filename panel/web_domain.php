@@ -1,5 +1,6 @@
 <?php
 declare(strict_types=1);
+require_once __DIR__ . '/external_links.php';
 
 if (empty($resources['ok']) || !is_array($resources['item'] ?? null)):
 ?>
@@ -7,6 +8,8 @@ if (empty($resources['ok']) || !is_array($resources['item'] ?? null)):
 <?php return; endif;
 $item = $resources['item'];
 $url = '?customer=' . rawurlencode($selectedCustomer) . '&amp;view=web-domain&amp;domain=' . rawurlencode($domain);
+$siteUrl = reseller_for_hestia_site_url($domain);
+$statsUrl = reseller_for_hestia_stats_url($domain, $item['STATS'] ?? '', $item['SSL'] ?? '');
 ?>
 <section>
 <p><a href="?customer=<?= rawurlencode($selectedCustomer) ?>&amp;view=web">Back to WEB domains</a></p>
@@ -21,6 +24,7 @@ $url = '?customer=' . rawurlencode($selectedCustomer) . '&amp;view=web-domain&am
 <div class="units-table-row" role="row"><div class="units-table-cell" role="columnheader">FTP users</div><div class="units-table-cell" role="cell"><?= $escape($item['FTP_USER'] ?? '') ?></div></div>
 </div>
 <p><a href="?customer=<?= rawurlencode($selectedCustomer) ?>&amp;view=web-logs&amp;domain=<?= rawurlencode($domain) ?>&amp;log_type=access">Access log</a> · <a href="?customer=<?= rawurlencode($selectedCustomer) ?>&amp;view=web-logs&amp;domain=<?= rawurlencode($domain) ?>&amp;log_type=error">Error log</a> · <a href="?customer=<?= rawurlencode($selectedCustomer) ?>&amp;view=quick-apps&amp;domain=<?= rawurlencode($domain) ?>">Install application</a><?php if (!$readOnly && !$selectedCustomerSuspended): ?> · <a href="<?= $url ?>&amp;site_download=<?= rawurlencode($domain) ?>&amp;token=<?= rawurlencode($token) ?>">Download site ZIP</a><?php endif; ?></p>
+<?php if ($siteUrl !== null): ?><p><a href="<?= $escape($siteUrl) ?>" target="_blank" rel="noopener noreferrer">Visit site</a><?php if ($statsUrl !== null): ?> · <a href="<?= $escape($statsUrl) ?>" target="_blank" rel="noopener noreferrer">Statistics</a><?php endif; ?></p><?php endif; ?>
 </section>
 <section><h2>IP address</h2>
 <p>Changing this WEB IP also updates matching customer DNS zones and rebuilds the matching MAIL domain.</p>

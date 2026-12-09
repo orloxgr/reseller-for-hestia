@@ -1,5 +1,6 @@
 <?php
 declare(strict_types=1);
+require_once __DIR__ . '/external_links.php';
 
 if (empty($aggregateResources['ok'])): ?>
 <p class="notice error"><?= $escape($aggregateResources['error'] ?? 'Customer services are unavailable.') ?></p>
@@ -56,6 +57,11 @@ $addLabel = $addLabels[$view] ?? 'Add resource';
     if (($item['SUSPENDED'] ?? '') === 'yes') $parts[] = 'Suspended';
     $suspended = ($item['SUSPENDED'] ?? '') === 'yes';
     $changeAction = $view === 'cron' ? 'cron-' . ($suspended ? 'unsuspend' : 'suspend') : 'resource-change';
+    $siteUrl = $view === 'web' ? reseller_for_hestia_site_url($name) : null;
+    $statsUrl = $view === 'web' ? reseller_for_hestia_stats_url(
+        $name, $item['STATS'] ?? '', $item['SSL'] ?? '') : null;
+    $webmailUrl = $view === 'mail' && !$suspended ? reseller_for_hestia_webmail_url(
+        $name, $item['WEBMAIL'] ?? '', $_SESSION['WEBMAIL_ALIAS'] ?? '') : null;
 ?>
 <div class="units-table-row <?= $suspended ? 'disabled' : '' ?>" role="row">
 <?php if ($bulkAvailable): ?>
@@ -66,6 +72,9 @@ $addLabel = $addLabels[$view] ?? 'Add resource';
 <div class="units-table-cell" role="cell"><?= $escape(implode(' · ', $parts)) ?></div>
 <div class="units-table-cell" role="cell"><ul class="units-table-row-actions">
 <li class="units-table-row-action"><a class="units-table-row-action-link" href="<?= $detailUrl ?>" title="Manage <?= $escape($name) ?>" aria-label="Manage <?= $escape($name) ?> for <?= $escape($customerName) ?>"><i class="fas fa-pen-to-square icon-blue" aria-hidden="true"></i><span class="u-hide-desktop">Manage</span></a></li>
+<?php if ($siteUrl !== null): ?><li class="units-table-row-action"><a class="units-table-row-action-link" href="<?= $escape($siteUrl) ?>" target="_blank" rel="noopener noreferrer" title="Visit <?= $escape($name) ?>" aria-label="Visit <?= $escape($name) ?> for <?= $escape($customerName) ?>"><i class="fas fa-square-up-right icon-lightblue" aria-hidden="true"></i><span class="u-hide-desktop">Visit</span></a></li><?php endif; ?>
+<?php if ($statsUrl !== null): ?><li class="units-table-row-action"><a class="units-table-row-action-link" href="<?= $escape($statsUrl) ?>" target="_blank" rel="noopener noreferrer" title="Statistics for <?= $escape($name) ?>" aria-label="Statistics for <?= $escape($name) ?>, customer <?= $escape($customerName) ?>"><i class="fas fa-chart-bar icon-maroon" aria-hidden="true"></i><span class="u-hide-desktop">Statistics</span></a></li><?php endif; ?>
+<?php if ($webmailUrl !== null): ?><li class="units-table-row-action"><a class="units-table-row-action-link" href="<?= $escape($webmailUrl) ?>" target="_blank" rel="noopener noreferrer" title="Open Webmail for <?= $escape($name) ?>" aria-label="Open Webmail for <?= $escape($name) ?>, customer <?= $escape($customerName) ?>"><i class="fas fa-paper-plane icon-lightblue" aria-hidden="true"></i><span class="u-hide-desktop">Webmail</span></a></li><?php endif; ?>
 <?php if (!$readOnly && $view === 'web'): ?>
 <li class="units-table-row-action"><a class="units-table-row-action-link" href="?customer=<?= rawurlencode($customerName) ?>&amp;view=web&amp;site_download=<?= rawurlencode($name) ?>&amp;token=<?= rawurlencode($token) ?>" title="Download site ZIP for <?= $escape($name) ?>" aria-label="Download site ZIP for <?= $escape($name) ?>, customer <?= $escape($customerName) ?>"><i class="fas fa-download icon-blue" aria-hidden="true"></i><span class="u-hide-desktop">Download site</span></a></li>
 <?php endif; ?>
