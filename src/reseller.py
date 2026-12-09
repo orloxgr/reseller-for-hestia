@@ -4537,13 +4537,24 @@ class Service:
                     pending_dkim_changes=self._pending_dkim_view(actor))
 
     def dispatch(self, request):
-        if isinstance(request, dict) and (request.get('action') in ('transfer-customer', 'delete-customer') or
-                (request.get('action') == 'resource-change' and
-                 request.get('kind') in ('backup', 'backup-incremental'))):
+        action = request.get('action') if isinstance(request, dict) else None
+        # WEB IP and DKIM selector changes acquire this lock internally and
+        # repeat the ownership check before journaling their native changes.
+        internally_locked = action == 'resource-change' and (
+            (request.get('kind') == 'web' and request.get('operation') == 'ip-change') or
+            (request.get('kind') == 'mail' and request.get('operation') == 'dkim-selector-change'))
+        customer_action = action in (
+            'transfer-customer', 'delete-customer', 'file-manager-open',
+            'database-sso', 'account-change',
+            'api-create', 'api-show', 'api-delete', 'ssh-add', 'ssh-delete',
+            'cron-add', 'cron-change', 'cron-delete', 'cron-suspend', 'cron-unsuspend',
+            'cron-notifications-enable', 'cron-notifications-disable') or (
+                action == 'resource-change' and not internally_locked)
+        if isinstance(request, dict) and customer_action:
             username = identifier(request.get('customer'), USER, 'customer')
             actor = identifier(request.get('actor'), USER, 'actor')
             role, _ = self.actor(actor)
-            if request.get('action') == 'transfer-customer':
+            if action == 'transfer-customer':
                 if role != 'admin':
                     raise Refused('Administrator access required.')
             else:

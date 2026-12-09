@@ -736,6 +736,36 @@ class AuthorizationTests(unittest.TestCase):
                                     customer='clientone', confirm='clientone'))
         self.assertIsNone(self.service._pending('clientone'))
 
+    @unittest.skipUnless(os.name == 'posix' and os.geteuid() == 0,
+                         'Customer change locks require root on Linux')
+    def test_customer_change_lock_blocks_other_owner_mutations(self):
+        other = reseller.Service(hestia=self.service.hestia, state=self.service.state,
+                                 runner=self.service.runner, identity=self.service.identity)
+        other.connect()
+        self.addCleanup(other.db.close)
+        with self.service._customer_change_lock('clientone'):
+            for action, fields in (
+                ('account-change', {'operation': 'name', 'name': 'Changed'}),
+                ('resource-change', {'kind': 'web', 'operation': 'suspend',
+                                     'domain': 'site.example'}),
+                ('cron-add', {'minute': '*', 'hour': '*', 'day': '*', 'month': '*',
+                              'weekday': '*', 'command': '/usr/bin/true'}),
+                ('file-manager-open', {}),
+            ):
+                with self.subTest(action=action), self.assertRaisesRegex(reseller.Refused,
+                                                                          'still running'):
+                    other.dispatch(dict(actor='resellerone', action=action,
+                                        customer='clientone', **fields))
+        self.assertEqual(self.commands, [])
+
+    @unittest.skipUnless(os.name == 'posix' and os.geteuid() == 0,
+                         'Customer change locks require root on Linux')
+    def test_foreign_mutation_does_not_create_customer_lock(self):
+        with self.assertRaises(reseller.Refused):
+            self.request('resellertwo', 'account-change', customer='clientone',
+                         operation='name', name='Changed')
+        self.assertFalse((self.service.state / 'customer-change-clientone.lock').exists())
+
     def test_unapproved_package_is_refused_before_hestia_command(self):
         with self.assertRaises(reseller.Refused):
             self.request('resellerone', 'change-package', customer='clientone', package='premium')
