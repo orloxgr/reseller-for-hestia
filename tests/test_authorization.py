@@ -1183,6 +1183,12 @@ class AuthorizationTests(unittest.TestCase):
         self.assertIn(('v-add-web-domain', 'clientone', 'site.example', '192.0.2.10'), self.commands)
         self.assertIn(('v-add-dns-domain', 'clientone', 'site.example', '198.51.100.10'), self.commands)
         self.assertIn(('v-add-mail-domain', 'clientone', 'site.example'), self.commands)
+        automatic = base | {'domain': 'automatic.example', 'ip': ''}
+        self.request('resellerone', 'resource-change', **automatic)
+        self.assertIn(('v-add-web-domain', 'clientone', 'automatic.example', '192.0.2.10'),
+                      self.commands)
+        self.assertIn(('v-add-dns-domain', 'clientone', 'automatic.example', '198.51.100.10'),
+                      self.commands)
         listing = self.request('resellerone', 'resource-list', customer='clientone', kind='web')
         self.assertEqual(listing['available_ips'],
                          [dict(ip='192.0.2.10', public='198.51.100.10')])

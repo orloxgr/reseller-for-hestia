@@ -2809,6 +2809,10 @@ class Service:
                     raise Refused('DNS zone already exists; clear the DNS option.')
                 if create_mail and domain in self._resource(username, 'mail'):
                     raise Refused('MAIL domain already exists; clear the MAIL option.')
+                if create_dns and not ip:
+                    if not available:
+                        raise Refused('Customer has no available WEB IP for DNS creation.')
+                    ip = sorted(available)[0]
                 if ip:
                     self.runner('v-add-web-domain', username, domain, ip)
                 else:
