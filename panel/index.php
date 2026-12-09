@@ -19,6 +19,7 @@ $panel = new class implements ArrayAccess {
 };
 require $root . '/web/inc/main.php';
 require __DIR__ . '/credential_email.php';
+require __DIR__ . '/csrf.php';
 header('Cache-Control: no-store, private');
 header('X-Robots-Tag: noindex, nofollow');
 header('Referrer-Policy: same-origin');
@@ -30,6 +31,8 @@ if (!is_string($actor) || !preg_match('/^[A-Za-z](?:[A-Za-z0-9_-]{0,28}[A-Za-z0-
 }
 $readOnly = !empty($read_only);
 $escape = static fn(mixed $value): string => htmlspecialchars((string) $value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+$validToken = static fn(mixed $supplied): bool =>
+    reseller_for_hestia_valid_csrf_token($_SESSION['token'] ?? null, $supplied);
 
 $bridge = static function (array $request) use ($root): array {
     $pipes = [];
@@ -119,8 +122,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' && ($_GET['format'] ?? '') === 'databas
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['format'] ?? '') === 'terminal') {
     header('Content-Type: application/json; charset=utf-8');
     header('X-Content-Type-Options: nosniff');
-    if ($readOnly || !is_string($_POST['token'] ?? null) ||
-        !hash_equals((string) ($_SESSION['token'] ?? ''), $_POST['token'])) {
+    if ($readOnly || !$validToken($_POST['token'] ?? null)) {
         http_response_code(403);
         exit(json_encode(['ok' => false, 'error' => 'Request token invalid or account is read only.']));
     }
@@ -172,8 +174,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' &&
         http_response_code(416);
         exit('Invalid download range.');
     }
-    if ($mode === 'database_download' && ($readOnly || !is_string($_GET['token'] ?? null) ||
-        !hash_equals((string) ($_SESSION['token'] ?? ''), $_GET['token']))) {
+    if ($mode === 'database_download' && ($readOnly || !$validToken($_GET['token'] ?? null))) {
         http_response_code(403);
         exit('Request token invalid or account is read only.');
     }
@@ -260,8 +261,7 @@ $failure = '';
 $twofaSetup = null;
 $apiSecret = null;
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-    if ($readOnly || !is_string($_POST['token'] ?? null) ||
-        !hash_equals((string) ($_SESSION['token'] ?? ''), $_POST['token'])) {
+    if ($readOnly || !$validToken($_POST['token'] ?? null)) {
         http_response_code(403);
         exit('Request token invalid or account is read only.');
     }
