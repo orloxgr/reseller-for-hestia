@@ -2681,8 +2681,9 @@ class AuthorizationTests(unittest.TestCase):
         def runner(*args):
             self.commands.append(args)
             if args[0] == 'v-list-user-backup-exclusions':
-                return json.dumps({'WEB': {'site.example': 'public_html/cache'},
-                                   'DNS': {}, 'MAIL': {}, 'DB': {}, 'CRON': {}, 'USER': {}})
+                return json.dumps({'WEB': {'site.example': 'public_html/cache,public_html/tmp'},
+                                   'DNS': {}, 'MAIL': {'site.example': 'info,support'},
+                                   'DB': {}, 'CRON': {}, 'USER': {}})
             if args[0] in ('v-list-web-domains', 'v-list-dns-domains', 'v-list-mail-domains'):
                 return json.dumps({'site.example': {}})
             if args[0] == 'v-list-databases':
@@ -2693,17 +2694,23 @@ class AuthorizationTests(unittest.TestCase):
         self.service.runner = runner
         read = self.request('resellerone', 'resource-list', customer='clientone',
                             kind='backup-exclusions')
-        self.assertEqual(read['exclusions']['web'], ['site.example:public_html/cache'])
+        self.assertEqual(read['exclusions']['web'],
+                         ['site.example:public_html/cache:public_html/tmp'])
+        self.assertEqual(read['exclusions']['mail'], ['site.example:info:support'])
         with self.assertRaises(reseller.Refused):
             self.request('resellerone', 'resource-list', customer='clienttwo',
                          kind='backup-exclusions')
         base = dict(customer='clientone', kind='backup', operation='exclusions',
-                    exclude_web='site.example:public_html/cache', exclude_dns='site.example',
-                    exclude_mail='site.example:info', exclude_db='clientone_db',
+                    exclude_web='site.example:public_html/cache:public_html/tmp',
+                    exclude_dns='site.example',
+                    exclude_mail='site.example:info:support', exclude_db='clientone_db',
                     exclude_cron='*', exclude_user='logs,documents/old')
         for field, value in (('exclude_web', 'foreign.example'),
+                             ('exclude_web', 'site.example:public_html/cache:'),
+                             ('exclude_web', 'site.example:public_html/cache,site.example:public_html/tmp'),
                              ('exclude_dns', 'foreign.example'),
                              ('exclude_mail', 'site.example:bad;touch /tmp/foo'),
+                             ('exclude_mail', 'site.example:info+unsafe'),
                              ('exclude_db', 'other_db'),
                              ('exclude_cron', '1'),
                              ('exclude_user', '../etc'),
@@ -2715,7 +2722,8 @@ class AuthorizationTests(unittest.TestCase):
             self.request('resellerone', 'resource-change', **(base | {'customer': 'clienttwo'}))
         self.request('resellerone', 'resource-change', **base)
         self.assertEqual(saved[0][0], 'clientone')
-        self.assertIn("WEB='site.example:public_html/cache'\n", saved[0][1])
+        self.assertIn("WEB='site.example:public_html/cache:public_html/tmp'\n", saved[0][1])
+        self.assertIn("MAIL='site.example:info:support'\n", saved[0][1])
         self.assertIn("CRON='*'\n", saved[0][1])
         self.assertIn("USER='logs,documents/old'\n", saved[0][1])
         self.assertEqual(len(saved), 1)
