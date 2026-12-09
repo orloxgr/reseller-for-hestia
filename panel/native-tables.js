@@ -17,4 +17,17 @@ document.addEventListener('DOMContentLoaded', () => {
       });
     }
   }
+  const selectAll = document.querySelector('#reseller-select-all-customers');
+  if (selectAll) {
+    const choices = Array.from(document.querySelectorAll('input[name="selected_customers[]"]'));
+    selectAll.addEventListener('change', () => {
+      for (const choice of choices) choice.checked = selectAll.checked;
+    });
+    for (const choice of choices) {
+      choice.addEventListener('change', () => {
+        selectAll.checked = choices.length > 0 && choices.every(item => item.checked);
+        selectAll.indeterminate = !selectAll.checked && choices.some(item => item.checked);
+      });
+    }
+  }
 });

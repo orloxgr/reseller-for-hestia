@@ -23,7 +23,8 @@ class PanelFormBridgeTests(unittest.TestCase):
         # These are processed outside the generic scalar POST bridge.
         separate = {'token', 'action', 'allowed_packages[]', 'le_aliases[]',
                     'api_permissions[]', 'credential_email', 'max_users',
-                    'download', 'q', 'selected[]', 'sort', 'view', 'viewport'}
+                    'download', 'q', 'selected[]', 'selected_customers[]',
+                    'bulk_operation', 'sort', 'view', 'viewport'}
         self.assertEqual(form_names - forwarded - separate, set())
 
 
