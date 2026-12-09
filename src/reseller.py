@@ -2647,7 +2647,10 @@ class Service:
             try:
                 self.customer(username, actor)
                 if kind == 'cron':
-                    items = self.dispatch(dict(actor=actor, action='cron-list', customer=username))['jobs']
+                    # The caller holds a database ownership snapshot. Avoid
+                    # taking a customer lock inside it: a transfer may already
+                    # hold that lock while waiting for the database writer.
+                    items = self._dispatch(dict(actor=actor, action='cron-list', customer=username))['jobs']
                 else:
                     items = self._public_resource(kind, self._resource(username, kind))
             except Refused:
@@ -4588,13 +4591,15 @@ class Service:
         customer_action = action in (
             'transfer-customer', 'delete-customer', 'file-manager-open',
             'change-package', 'suspend', 'unsuspend',
-            'database-sso', 'account-change',
+            'database-sso', 'database-export-start', 'database-exports',
+            'account-view', 'account-change',
             'terminal-status', 'terminal-open', 'terminal-read', 'terminal-write',
             'terminal-resize', 'terminal-close',
-            'api-create', 'api-show', 'api-delete', 'ssh-add', 'ssh-delete',
-            'cron-add', 'cron-change', 'cron-delete', 'cron-suspend', 'cron-unsuspend',
+            'api-list', 'api-create', 'api-show', 'api-delete',
+            'ssh-list', 'ssh-add', 'ssh-delete',
+            'cron-list', 'cron-add', 'cron-change', 'cron-delete', 'cron-suspend', 'cron-unsuspend',
             'cron-notifications-enable', 'cron-notifications-disable') or (
-                action == 'resource-change' and not internally_locked)
+                action in ('resource-list', 'resource-change') and not internally_locked)
         if isinstance(request, dict) and customer_action:
             username = identifier(request.get('customer'), USER, 'customer')
             actor = identifier(request.get('actor'), USER, 'actor')
@@ -4612,6 +4617,18 @@ class Service:
                     with self._file_manager_request_gate():
                         return self._dispatch(request)
                 return self._dispatch(request)
+        if isinstance(request, dict) and action in ('inventory', 'resource-list-all'):
+            # These responses contain data from several customers. Keep the
+            # ownership mapping stable until all native reads have completed.
+            # Transfers also take an IMMEDIATE transaction before changing it.
+            self.db.execute('BEGIN IMMEDIATE')
+            try:
+                response = self._dispatch(request)
+                self.db.execute('COMMIT')
+                return response
+            except Exception:
+                self.db.execute('ROLLBACK')
+                raise
         return self._dispatch(request)
 
     def _dispatch(self, request):

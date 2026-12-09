@@ -280,15 +280,18 @@ class AuthorizationTests(unittest.TestCase):
                                  for kind in ('web', 'dns', 'mail', 'db', 'backup')])
 
         cron_calls = []
+        native_dispatch = self.service._dispatch
 
         def cron_jobs(request):
+            if request['action'] == 'resource-list-all':
+                return native_dispatch(request)
             cron_calls.append(request)
             self.assertEqual((request['action'], request['customer']), ('cron-list', 'clientone'))
             return {'jobs': {'1': {'CMD': 'echo owned'}}}
 
         with mock.patch.object(self.service, 'services', return_value={'cron': True}), \
-             mock.patch.object(self.service, 'dispatch', side_effect=cron_jobs):
-            result = self.service.aggregate_resources('resellerone', {'kind': 'cron'})
+             mock.patch.object(self.service, '_dispatch', side_effect=cron_jobs):
+            result = self.request('resellerone', 'resource-list-all', kind='cron')
         self.assertEqual((result['total'], result['rows'][0]['customer'],
                           result['rows'][0]['name']), (1, 'clientone', '1'))
         self.assertEqual(len(cron_calls), 1)
