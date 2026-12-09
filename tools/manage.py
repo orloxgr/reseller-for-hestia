@@ -822,7 +822,8 @@ def check_state_for_removal():
                 raise RuntimeError('Close Web Terminal sessions before uninstall.')
         finally:
             connection.close()
-    allowed_files = {MARKER, LOCK_NAME, '.user-lifecycle.lock', 'state.sqlite3',
+    allowed_files = {MARKER, LOCK_NAME, '.user-lifecycle.lock', '.ownership-map.lock',
+                     'state.sqlite3',
                      'state.sqlite3-wal', 'state.sqlite3-shm'}
     allowed_dirs = {'uploads', 'terminals', 'database-exports'}
     for path in STATE.iterdir():
@@ -860,6 +861,9 @@ def check_state_for_removal():
                 info = path.stat()
                 if info.st_nlink != 1 or (os.name == 'posix' and info.st_uid != 0):
                     raise RuntimeError(f'Refusing unexpected addon state: {path}')
+                if path.name == '.ownership-map.lock' and (
+                        info.st_size != 0 or stat.S_IMODE(info.st_mode) != 0o600):
+                    raise RuntimeError(f'Refusing changed ownership lock: {path}')
             continue
         raise RuntimeError(f'Refusing unexpected addon state: {path}')
 

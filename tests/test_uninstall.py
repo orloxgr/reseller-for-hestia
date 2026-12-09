@@ -112,6 +112,8 @@ class UninstallTests(unittest.TestCase):
     def test_removes_only_addon_owned_artifacts(self):
         (self.paths['STATE'] / '.user-lifecycle.lock').write_text(
             '# Managed by reseller-for-hestia\n1003.000000\n')
+        if os.name == 'posix':
+            (self.paths['STATE'] / '.ownership-map.lock').touch(mode=0o600)
         manage.uninstall()
         self.assertTrue((self.native / 'user.conf').exists())
         for name in ('RELEASES', 'ROUTE', 'MENU', 'COMMAND', 'SUDOERS', 'STATE',
@@ -178,6 +180,18 @@ class UninstallTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'unexpected addon state'):
             manage.uninstall()
         self.assertEqual(foreign.read_text(), 'leave this file alone\n')
+        self.assertTrue(self.paths['ROUTE'].exists())
+        self.assertTrue((self.native / 'user.conf').exists())
+
+    @unittest.skipUnless(os.name == 'posix' and os.geteuid() == 0,
+                         'Ownership lock metadata requires root on Linux')
+    def test_refuses_changed_ownership_lock_without_removing_addon(self):
+        ownership_lock = self.paths['STATE'] / '.ownership-map.lock'
+        ownership_lock.write_text('foreign contents')
+        ownership_lock.chmod(0o600)
+        with self.assertRaisesRegex(RuntimeError, 'changed ownership lock'):
+            manage.uninstall()
+        self.assertTrue(ownership_lock.exists())
         self.assertTrue(self.paths['ROUTE'].exists())
         self.assertTrue((self.native / 'user.conf').exists())
 
