@@ -640,6 +640,36 @@ class AuthorizationTests(unittest.TestCase):
             'SELECT reseller FROM customers WHERE username=?', ('clientone',)).fetchone()[0],
             'resellertwo')
 
+    def test_delete_waits_for_customer_native_backup_queue(self):
+        queue = self.service.hestia / 'data/queue/backup.pipe'
+        queue.parent.mkdir(parents=True)
+        native_bin = (self.service.hestia / 'bin').as_posix()
+        for line in (
+            f'{native_bin}/v-backup-user clientone yes >> /tmp/backup.log 2>&1\n',
+            f"{native_bin}/v-restore-user 'clientone' archive.tar '' '' '' '' '' '' yes "
+            '>> /tmp/restore.log 2>&1\n',
+        ):
+            with self.subTest(line=line):
+                queue.write_text(line)
+                with self.assertRaisesRegex(reseller.Refused, 'queued Hestia backup'):
+                    self.request('resellerone', 'delete-customer', customer='clientone',
+                                 confirm='clientone')
+                self.assertIsNone(self.service._pending('clientone'))
+                self.assertEqual(self.commands, [])
+        queue.write_text(f'{native_bin}/v-backup-user clienttwo yes >> /tmp/backup.log 2>&1\n')
+        self.request('resellerone', 'delete-customer', customer='clientone',
+                     confirm='clientone')
+        self.assertIn(('v-delete-user', 'clientone'), self.commands)
+        self.assertIsNone(self.service._pending('clientone'))
+        self.assertIsNone(self.service.db.execute(
+            'SELECT 1 FROM customers WHERE username=?', ('clientone',)).fetchone())
+
+    def test_foreign_delete_does_not_create_customer_lock(self):
+        with self.assertRaises(reseller.Refused):
+            self.request('resellertwo', 'delete-customer', customer='clientone',
+                         confirm='clientone')
+        self.assertFalse((self.service.state / 'customer-change-clientone.lock').exists())
+
     def test_foreign_backup_change_does_not_create_customer_lock(self):
         with self.assertRaises(reseller.Refused):
             self.request('resellertwo', 'resource-change', customer='clientone',
@@ -661,6 +691,19 @@ class AuthorizationTests(unittest.TestCase):
         owner = self.service.db.execute(
             'SELECT reseller FROM customers WHERE username=?', ('clientone',)).fetchone()[0]
         self.assertEqual(owner, 'resellerone')
+
+    @unittest.skipUnless(os.name == 'posix' and os.geteuid() == 0,
+                         'Customer change locks require root on Linux')
+    def test_customer_backup_lock_blocks_concurrent_delete(self):
+        other = reseller.Service(hestia=self.service.hestia, state=self.service.state,
+                                 runner=self.service.runner, identity=self.service.identity)
+        other.connect()
+        self.addCleanup(other.db.close)
+        with self.service._customer_change_lock('clientone'):
+            with self.assertRaisesRegex(reseller.Refused, 'still running'):
+                other.dispatch(dict(actor='resellerone', action='delete-customer',
+                                    customer='clientone', confirm='clientone'))
+        self.assertIsNone(self.service._pending('clientone'))
 
     def test_unapproved_package_is_refused_before_hestia_command(self):
         with self.assertRaises(reseller.Refused):

@@ -1047,6 +1047,8 @@ class Service:
             self._database_export_reconcile()
             if self._database_export_busy(username):
                 raise Refused('Wait for the database export before deleting the account.')
+            if self._customer_backup_queued(username):
+                raise Refused('Wait for queued Hestia backup tasks before deleting the account.')
             self._terminal_close_customer(username)
             row = self.db.execute('SELECT identity FROM customers WHERE username=? AND reseller=?',
                                   (username, actor)).fetchone()
@@ -4486,7 +4488,7 @@ class Service:
                     pending_dkim_changes=self._pending_dkim_view(actor))
 
     def dispatch(self, request):
-        if isinstance(request, dict) and (request.get('action') == 'transfer-customer' or
+        if isinstance(request, dict) and (request.get('action') in ('transfer-customer', 'delete-customer') or
                 (request.get('action') == 'resource-change' and
                  request.get('kind') in ('backup', 'backup-incremental'))):
             username = identifier(request.get('customer'), USER, 'customer')
