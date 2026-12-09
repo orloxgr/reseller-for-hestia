@@ -3275,12 +3275,21 @@ class AuthorizationTests(unittest.TestCase):
                      operation='change-user', database='clientone_site', dbuser='newdb',
                      password='long-password-123')
         self.request('resellerone', 'resource-change', customer='clientone', kind='db',
+                     operation='change-user', database='clientone_site', dbuser='otherdb')
+        before = len(self.commands)
+        with self.assertRaises(reseller.Refused):
+            self.request('resellerone', 'resource-change', customer='clientone', kind='db',
+                         operation='change-user', database='clientone_site', dbuser='invaliddb',
+                         password='short')
+        self.assertEqual(self.commands[before:], [('v-list-databases', 'clientone', 'json')])
+        self.request('resellerone', 'resource-change', customer='clientone', kind='db',
                      operation='suspend', database='clientone_site')
         state['suspended'] = 'yes'
         self.request('resellerone', 'resource-change', customer='clientone', kind='db',
                      operation='unsuspend', database='clientone_site')
         self.assertIn(('v-change-database-password', 'clientone', 'clientone_site', 'secret-file'), self.commands)
         self.assertIn(('v-change-database-user', 'clientone', 'clientone_site', 'newdb', 'secret-file'), self.commands)
+        self.assertIn(('v-change-database-user', 'clientone', 'clientone_site', 'otherdb'), self.commands)
         self.assertIn(('v-suspend-database', 'clientone', 'clientone_site'), self.commands)
         self.assertIn(('v-unsuspend-database', 'clientone', 'clientone_site'), self.commands)
 

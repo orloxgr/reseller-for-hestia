@@ -3821,8 +3821,12 @@ class Service:
                     dbuser = self._field(request, 'dbuser', DBNAME)
                     if len(username + '_' + dbuser) > 32:
                         raise Refused('Database username exceeds 32 characters.')
-                    self._run_with_password('v-change-database-user', username, database, dbuser,
-                                            password=self._password(request))
+                    password = request.get('password', '')
+                    if password == '':
+                        self.runner('v-change-database-user', username, database, dbuser)
+                    else:
+                        self._run_with_password('v-change-database-user', username, database, dbuser,
+                                                password=self._password(request))
             else:
                 raise Refused('Unsupported database operation.')
         elif kind == 'backup-incremental':
