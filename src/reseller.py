@@ -16,6 +16,7 @@ import pwd
 import re
 import secrets
 import select
+import shlex
 import signal
 import shutil
 import sqlite3
@@ -2087,27 +2088,43 @@ class Service:
             snapshots.append(dict(id=snapshot, short_id=short, time=when, hostname=host))
         return snapshots
 
-    def _restic_queue(self, username):
+    def _backup_queue_lines(self):
         path = self.hestia / 'data/queue/backup.pipe'
         try:
             fd = os.open(path, os.O_RDONLY | getattr(os, 'O_NONBLOCK', 0) |
                          getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_CLOEXEC', 0))
         except FileNotFoundError:
-            return dict(backup=False, restore=False)
+            return []
         except OSError as exc:
             raise Refused('Hestia backup queue needs administrator review.') from exc
         try:
             info = os.fstat(fd)
-            if not stat.S_ISREG(info.st_mode) or info.st_size > 1024 * 1024:
+            if (not stat.S_ISREG(info.st_mode) or info.st_size > 1024 * 1024 or
+                    info.st_nlink != 1 or (os.name == 'posix' and info.st_uid != 0)):
                 raise Refused('Hestia backup queue needs administrator review.')
             contents = os.read(fd, 1024 * 1024 + 1)
             if len(contents) > 1024 * 1024:
                 raise Refused('Hestia backup queue needs administrator review.')
-            lines = contents.decode('utf-8').splitlines()
+            return contents.decode('utf-8').splitlines()
         except (OSError, UnicodeError) as exc:
             raise Refused('Hestia backup queue needs administrator review.') from exc
         finally:
             os.close(fd)
+
+    def _customer_backup_queued(self, username):
+        prefix = (self.hestia / 'bin').as_posix() + '/v-'
+        for line in self._backup_queue_lines():
+            try:
+                tokens = shlex.split(line)
+            except ValueError as exc:
+                raise Refused('Hestia backup queue needs administrator review.') from exc
+            if any(token.startswith(prefix) and tokens[index + 1] == username
+                   for index, token in enumerate(tokens[:-1])):
+                return True
+        return False
+
+    def _restic_queue(self, username):
+        lines = self._backup_queue_lines()
         base = re.escape(str(self.hestia / 'bin'))
         user = re.escape(username)
         backup = re.compile(rf'^{base}/v-backup-user-restic {user} yes >> ')
@@ -4469,6 +4486,24 @@ class Service:
                     pending_dkim_changes=self._pending_dkim_view(actor))
 
     def dispatch(self, request):
+        if isinstance(request, dict) and (request.get('action') == 'transfer-customer' or
+                (request.get('action') == 'resource-change' and
+                 request.get('kind') in ('backup', 'backup-incremental'))):
+            username = identifier(request.get('customer'), USER, 'customer')
+            actor = identifier(request.get('actor'), USER, 'actor')
+            role, _ = self.actor(actor)
+            if request.get('action') == 'transfer-customer':
+                if role != 'admin':
+                    raise Refused('Administrator access required.')
+            else:
+                if role != 'reseller':
+                    raise Refused('Reseller access required.')
+                self.customer(username, actor)
+            with self._customer_change_lock(username):
+                return self._dispatch(request)
+        return self._dispatch(request)
+
+    def _dispatch(self, request):
         if not isinstance(request, dict):
             raise Refused('Invalid request.')
         action = request.get('action')
@@ -4537,6 +4572,8 @@ class Service:
                     self._database_export_reconcile()
                     if self._database_export_busy(username):
                         raise Refused('Wait for the database export before transferring the account.')
+                    if self._customer_backup_queued(username):
+                        raise Refused('Wait for queued Hestia backup tasks before transferring the account.')
                     self._terminal_close_customer(username)
                     target = self.reseller(destination)
                     if self.account(destination, 'user')[1].get('SUSPENDED') == 'yes':
