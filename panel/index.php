@@ -20,6 +20,7 @@ $panel = new class implements ArrayAccess {
 require $root . '/web/inc/main.php';
 require __DIR__ . '/credential_email.php';
 require __DIR__ . '/csrf.php';
+require __DIR__ . '/bulk_resources.php';
 header('Cache-Control: no-store, private');
 header('X-Robots-Tag: noindex, nofollow');
 header('Referrer-Policy: same-origin');
@@ -322,8 +323,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if ($action === 'database-sso') {
         $request['client_ip'] = (string) ($_SESSION['user_combined_ip'] ?? '');
     }
-    $bulkHandled = $action === 'bulk-customer-state';
-    if ($bulkHandled && $failure === '') {
+    $bulkCustomerHandled = $action === 'bulk-customer-state';
+    $bulkResourceHandled = $action === 'bulk-resource-state';
+    $bulkHandled = $bulkCustomerHandled || $bulkResourceHandled;
+    if ($bulkCustomerHandled && $failure === '') {
         $selected = $_POST['selected_customers'] ?? null;
         $operation = $_POST['bulk_operation'] ?? null;
         if (!is_array($selected) || !array_is_list($selected) ||
@@ -360,6 +363,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 if ($failed) $failure = 'Could not update: ' . implode(', ', $failed) . '. Refresh the list.';
             }
         }
+    }
+    if ($bulkResourceHandled && $failure === '') {
+        $bulkResult = reseller_bulk_resources($_GET, $_POST, $actor, $bridge);
+        $message = $bulkResult['message'];
+        $failure = $bulkResult['failure'];
     }
     if ($failure === '' && !$bulkHandled) {
         $result = $bridge($request);
@@ -572,7 +580,7 @@ if ($role === 'reseller' && $selectedCustomer !== '') {
 .reseller-user-list .reseller-main{max-width:1440px}.reseller-user-list .reseller-customer-list{border:0;padding-top:0}.reseller-customer-list .units-table-heading-cell{min-width:160px}.reseller-customer-list .units-table-heading-cell p{margin:.15rem 0 0;font-weight:400}.reseller-customer-list .reseller-customer-status{display:block;color:var(--color-text,#777)}.reseller-customer-list .units-table-cell.compact{text-align:center}.reseller-customer-list .units-table-badge{display:inline-block}.reseller-user-list .toolbar-sorting form{display:flex;align-items:center;gap:.45rem}.reseller-user-list .toolbar-sorting label{white-space:nowrap}.reseller-user-list .toolbar-sorting .form-select{min-width:110px}
 .reseller-customer-toolbar .toolbar-inner{display:flex;align-items:center;gap:1rem;flex-wrap:wrap}.reseller-customer-toolbar .toolbar-right{display:flex;align-items:center;gap:1rem;margin-left:auto;flex-wrap:wrap}.reseller-customer-toolbar .toolbar-sorting,.reseller-customer-toolbar .toolbar-search{display:block;float:none;width:auto;margin:0}.reseller-customer-toolbar .toolbar-sorting form,.reseller-customer-toolbar .toolbar-search form{display:flex;align-items:center;gap:.4rem;margin:0}.reseller-customer-toolbar .toolbar-sorting .form-select{width:125px;min-width:125px}.reseller-customer-toolbar .toolbar-search .form-control{width:190px;min-width:150px}.reseller-customer-toolbar .toolbar-input-submit{position:static;display:inline-flex;align-items:center;justify-content:center;min-width:32px;height:32px}.reseller-customer-list .units-table-heading-cell{line-height:1.35}.reseller-customer-list .units-table-heading-cell p{display:block;margin-top:.3rem}.reseller-customer-list .units-table-row-actions{align-items:center}.reseller-customer-list .units-table-row-action details{margin:0}
 .reseller-customer-list .units-table-row-action button.units-table-row-action-link{appearance:none;padding:0 10px 0 0}
-.reseller-customer-list .reseller-bulk-select{flex:0 0 38px;min-width:38px;width:38px;display:flex;align-items:center;justify-content:center}.reseller-customer-toolbar .reseller-bulk-customers{display:flex;align-items:center;flex-wrap:nowrap;gap:.35rem;margin:0}.reseller-customer-toolbar .reseller-bulk-customers .form-select{width:170px;min-width:170px}.reseller-customer-toolbar .reseller-bulk-customers .button{min-width:32px;padding:.4rem}
+.reseller-customer-list .reseller-bulk-select,.reseller-aggregate-list .reseller-bulk-select{flex:0 0 38px;min-width:38px;width:38px;display:flex;align-items:center;justify-content:center}.reseller-customer-toolbar .reseller-bulk-customers{display:flex;align-items:center;flex-wrap:nowrap;gap:.35rem;margin:0}.reseller-customer-toolbar .reseller-bulk-customers .form-select{width:170px;min-width:170px}.reseller-customer-toolbar .reseller-bulk-customers .button{min-width:32px;padding:.4rem}
 @media(min-width:1024px){.reseller-customer-list .units-table-row-action button.units-table-row-action-link{padding:0}}
 @media(max-width:640px){.reseller-main{margin:1rem auto}.reseller-page .top-bar-usage{display:none}.reseller-tools-nav{overflow-x:auto;scrollbar-width:thin}.reseller-tools-list{width:max-content}.reseller-tools-nav .top-bar-menu-link{width:32px;height:32px}.reseller-primary-nav .main-menu-item{min-width:92px}.reseller-primary-nav .main-menu-item-link{min-height:80px}.reseller-primary-nav .main-menu-stats{display:none}}
 .terminal-screen{height:420px;background:#10151d;padding:.5rem;overflow:hidden}.terminal-screen .xterm{height:100%;position:relative;cursor:text;user-select:none}.terminal-screen .xterm-helpers{position:absolute;top:0;z-index:5}.terminal-screen .xterm-helper-textarea{position:absolute;left:-9999em;top:0;width:0;height:0;margin:0;padding:0;border:0;opacity:0;resize:none;overflow:hidden}.terminal-screen .xterm-viewport{position:absolute;inset:0;overflow-y:scroll;background:#10151d}.terminal-screen .xterm-screen{position:relative}.terminal-screen .xterm-screen canvas{position:absolute;top:0;left:0}.terminal-screen .xterm-char-measure-element{position:absolute;left:-9999em;top:0;visibility:hidden}.terminal-screen .xterm-accessibility:not(.debug),.terminal-screen .xterm-message{position:absolute;inset:0;z-index:10;color:transparent;pointer-events:none}.terminal-screen .live-region{position:absolute;left:-9999px;width:1px;height:1px;overflow:hidden}

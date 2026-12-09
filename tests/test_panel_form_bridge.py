@@ -24,6 +24,7 @@ class PanelFormBridgeTests(unittest.TestCase):
         separate = {'token', 'action', 'allowed_packages[]', 'le_aliases[]',
                     'api_permissions[]', 'credential_email', 'max_users',
                     'download', 'q', 'selected[]', 'selected_customers[]',
+                    'selected_resources[]',
                     'bulk_operation', 'sort', 'view', 'viewport'}
         self.assertEqual(form_names - forwarded - separate, set())
 

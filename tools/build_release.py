@@ -19,7 +19,7 @@ import zlib
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / 'dist'
 TOP_LEVEL = ('addon.json', 'LICENSE', 'README.md')
-DIRECTORIES = {'tools': ('.py', '.sh'), 'tests': ('.py',)}
+DIRECTORIES = {'tools': ('.py', '.sh'), 'tests': ('.py', '.php')}
 
 
 def stored_gzip(payload):

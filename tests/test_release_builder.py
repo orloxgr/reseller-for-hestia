@@ -37,12 +37,13 @@ class ReleaseBuilderTests(unittest.TestCase):
                 directory = root / name
                 directory.mkdir()
                 (directory / file).write_text('fixture\n')
+            (root / 'tests/test_dummy.php').write_text('<?php echo "fixture";\n')
             subprocess.run(['git', 'init', '-q'], cwd=root, check=True)
             subprocess.run(['git', 'config', 'core.autocrlf', 'true'], cwd=root, check=True)
             subprocess.run(['git', 'add', '--', '.'], cwd=root, check=True)
             with patch.object(builder, 'ROOT', root), patch.object(builder, 'OUTPUT', root / 'dist'):
                 tracked = builder.tracked_files()
-                self.assertEqual(len(list(builder.files(tracked))), 7)
+                self.assertEqual(len(list(builder.files(tracked))), 8)
                 asset = root / 'panel/assets/theme.css'
                 asset.parent.mkdir()
                 asset.write_text('fixture\n')
@@ -54,6 +55,8 @@ class ReleaseBuilderTests(unittest.TestCase):
                 original = archive.read_bytes()
                 with tarfile.open(archive, 'r:gz') as package:
                     self.assertIn('reseller-for-hestia-0.1.0/panel/assets/theme.css',
+                                  package.getnames())
+                    self.assertIn('reseller-for-hestia-0.1.0/tests/test_dummy.php',
                                   package.getnames())
                     self.assertEqual(package.extractfile(
                         'reseller-for-hestia-0.1.0/panel/index.php').read(), b'fixture\n')
