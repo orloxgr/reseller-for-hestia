@@ -1194,6 +1194,43 @@ class AuthorizationTests(unittest.TestCase):
                          [dict(ip='192.0.2.10', public='198.51.100.10')])
         self.assertTrue(listing['dns_available'] and listing['mail_available'])
 
+    def test_automatic_web_dns_prefers_customer_dedicated_ip(self):
+        config = self.service.hestia / 'conf/hestia.conf'
+        config.parent.mkdir(parents=True)
+        config.write_text("WEB_SYSTEM='nginx'\nDNS_SYSTEM='bind9'\n")
+        web, dns = {}, {}
+
+        def runner(*args):
+            self.commands.append(args)
+            command = args[0]
+            if command == 'v-list-user-ips':
+                return json.dumps({
+                    '192.0.2.10': {'STATUS': 'shared', 'OWNER': 'admin',
+                                   'NAT': '198.51.100.10'},
+                    '192.0.2.20': {'STATUS': 'dedicated', 'OWNER': 'clientone',
+                                   'NAT': '198.51.100.20'},
+                })
+            if command == 'v-list-web-domains':
+                return json.dumps(web)
+            if command == 'v-list-web-domain':
+                return json.dumps({args[2]: web[args[2]]})
+            if command == 'v-list-dns-domains':
+                return json.dumps(dns)
+            if command == 'v-add-web-domain':
+                web[args[2]] = {'IP': args[3]}
+            if command == 'v-add-dns-domain':
+                dns[args[2]] = {'IP': args[3]}
+            return ''
+
+        self.service.runner = runner
+        self.request('resellerone', 'resource-change', customer='clientone',
+                     kind='web', operation='add', domain='dedicated.example',
+                     create_dns='yes')
+        self.assertIn(('v-add-web-domain', 'clientone', 'dedicated.example', '192.0.2.20'),
+                      self.commands)
+        self.assertIn(('v-add-dns-domain', 'clientone', 'dedicated.example', '198.51.100.20'),
+                      self.commands)
+
     def test_web_create_reports_partial_dns_failure_without_adding_mail(self):
         config = self.service.hestia / 'conf/hestia.conf'
         config.parent.mkdir(parents=True)

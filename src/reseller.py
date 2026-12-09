@@ -1624,11 +1624,12 @@ class Service:
             raise Refused('Web domain details are unavailable.')
         return data[domain]
 
-    def _web_ips(self, username):
+    def _web_ips(self, username, *, include_owners=False):
         data = self._json_cli('v-list-user-ips', username)
         if len(data) > 128:
             raise Refused('Too many available Hestia IP addresses.')
         available = {}
+        owned = set()
         for address, item in data.items():
             if not isinstance(address, str) or not isinstance(item, dict):
                 raise Refused('Invalid Hestia IP address response.')
@@ -1644,7 +1645,9 @@ class Service:
             except (TypeError, ValueError) as exc:
                 raise Refused('Invalid Hestia NAT address.') from exc
             available[address] = str(public)
-        return available
+            if item.get('STATUS') == 'dedicated' and item.get('OWNER') == username:
+                owned.add(address)
+        return (available, owned) if include_owners else available
 
     @contextmanager
     def _customer_change_lock(self, username):
@@ -2788,7 +2791,7 @@ class Service:
                 ip = request.get('ip', '')
                 if not isinstance(ip, str):
                     raise Refused('Invalid WEB IP address.')
-                available = self._web_ips(username)
+                available, owned = self._web_ips(username, include_owners=True)
                 if ip and ip not in available:
                     raise Refused('WEB IP is not assigned to this customer.')
                 for flag in ('create_dns', 'create_mail'):
@@ -2812,7 +2815,12 @@ class Service:
                 if create_dns and not ip:
                     if not available:
                         raise Refused('Customer has no available WEB IP for DNS creation.')
-                    ip = sorted(available)[0]
+                    # Hestia's get_user_ip prefers owned IPv4 before shared IPv4.
+                    # Select the corresponding private IP explicitly so DNS can
+                    # use its public NAT address after WEB creation.
+                    ip = min(available, key=lambda address: (
+                        ipaddress.ip_address(address).version != 4,
+                        address not in owned, address))
                 if ip:
                     self.runner('v-add-web-domain', username, domain, ip)
                 else:
